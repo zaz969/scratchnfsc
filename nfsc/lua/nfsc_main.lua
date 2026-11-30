@@ -1,0 +1,51 @@
+--@name NFSC main
+--@shared
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_util.lua as nfsc_util.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_chassis.lua as nfsc_chassis.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_camera.lua as nfsc_camera.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_render.lua as nfsc_render.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_draw.lua as nfsc_draw.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_body.lua as nfsc_body.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_fengine.lua as nfsc_fengine.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_hud.lua as nfsc_hud.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_hudcl.lua as nfsc_hudcl.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_feparts.lua as nfsc_feparts.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_perf.lua as nfsc_perf.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_custom.lua as nfsc_custom.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_fescreens.lua as nfsc_fescreens.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_menucl.lua as nfsc_menucl.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_sfxutil.lua as nfsc_sfxutil.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_carsound.lua as nfsc_carsound.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_sfx3d.lua as nfsc_sfx3d.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_sfxstate.lua as nfsc_sfxstate.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_sfxctl.lua as nfsc_sfxctl.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_sfxdrv.lua as nfsc_sfxdrv.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_sound.lua as nfsc_sound.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_cl.lua as nfsc_cl.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_sv.lua as nfsc_sv.lua
+NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over)
+-- Need for Speed: Carbon's car on a Starfall chip (PORTING_PLAYBOOK.md, CHASSIS_PORT_HANDOFF.md). The game's rules are
+-- the JS web port's, ported line for line (nfsc_chassis / camera / render / draw.lua; tools/parity.py checks them).
+-- Data per car: <car>.json (tools/export_car.py) and <car>.dat (tools/export_chip.py), read from the chip owner's
+-- data/sf_filedata/nfsc/ or downloaded from CONFIG.BASE; the HUD's FEng data hud.dat and the G menu's menu.dat
+-- (tools/export_chip_fe.py hud / menu) the same way; the sound files under snd/ (web/bake_sound.js).
+-- The chip file (nfsc.lua locally, nfsc_chip.lua when shared: tools/sf_build.py --remote) passes only its choices;
+-- everything it leaves out comes from DEFAULTS here, so a data change (BASE) ships with the code that reads it.
+
+local DEFAULTS = {
+    CAR = "240sx",                                         -- the car type's export name (web/data/cars.json)
+    BASE = "https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/1/",   -- hosted data (bump the folder with every data change: playbook 5.1)
+    UNITS = 41.99,                                         -- Source units per metre: a scale choice (playbook Phase 3)
+    SEATS = 2,
+    SEAT_MODEL = "models/nova/airboat_seat.mdl",
+    SEAT_OFFSET = { -0.1, 0.37, 0.15 },                    -- the seat from the car's origin, W metres (forward, left, up): a choice
+    GROUND = "trace",                                      -- "trace": Source's world (ground and walls, DEVIATION); "flat": the plane at the chip
+    ALL_WHEELS = true,                                     -- all four wheels and brakes always drawn (PORT_EXCEPTIONS 26)
+}
+
+return function(choices) for _ in next, NOJIT do end
+    local CONFIG = {}
+    for k, v in pairs(DEFAULTS) do for _ in next, NOJIT do end CONFIG[k] = v end
+    for k, v in pairs(choices or {}) do for _ in next, NOJIT do end CONFIG[k] = v end
+    if SERVER then require("nfsc_sv.lua")(CONFIG) else require("nfsc_cl.lua")(CONFIG) end
+end

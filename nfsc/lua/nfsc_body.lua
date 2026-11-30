@@ -1,0 +1,726 @@
+--@name NFSC body
+--@client
+NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over)
+-- The car's body on the chip (playbook 5.2 meshes and holograms, 5.3 materials, 5.5 the atlas, 5.6 UVHack): what the
+-- car draw (nfsc_draw.lua = 0x7DE460) lists, drawn with the car's own textures and light materials.
+--
+-- Data: <car>.dat (tools/export_chip.py): the body JSON with chip meshes, the textures' places in PNG sheets.
+-- Per draw-list entry and model draw, as the web page binds them (index.html materialOf / tableTexture / texState):
+--   texture = the part's texture table record for the draw's texture (0x729320), light records following the lights
+--             (0x7ADC90); a hash the car doesn't hold binds the default texture (0x55CFD0 / 0x55DD60);
+--   colour  = the draw's light material (solid list byte +0x1D, swapped through CRI +0x400.. by the entry's swaps,
+--             SPEC 20.2), cvDiffuseMin + cvDiffuseRange at f = 1;
+--   combine = the car pixel shaders' DIFFUSEMAP path (IDI_CAR_FX / IDI_CARNORMALMAP_FX technique 0): base =
+--             lerp(k v1, r1 t.rgb, t.a), r1 = c10.x (v1 - W) + W, alpha = t.a v1.w; other effects tex x colour;
+--   state   = the texture's render state word (0x73B9E0): alpha test (ref), blend (additive when dest = ONE).
+-- DEVIATION (playbook Phase 9; post materials only, memory post-materials-only): Source lights the car
+-- (VertexLitGeneric) in place of the game's light context; specular / envmap / flakes are not drawn yet; every
+-- material is two-sided (NOCULL, as the page draws).
+-- Starfall limits (libs_cl/render.lua, libs_sh/mesh.lua, libs_cl/file.lua): render targets are 1024 x 1024 (the
+-- atlas pages), 40 user materials, 200 holograms, 1000 meshes / 1M triangles, 256 temp files, all per owner.
+
+local U = require("nfsc_util.lua")
+local floor, min, max, sqrt = math.floor, math.min, math.max, math.sqrt
+local byte, sub = string.byte, string.sub
+local band, rshift = bit.band, bit.rshift
+
+local PAGE = 1024                 -- a render target's size (Starfall: always 1024 x 1024)
+local GUTTER = 4                  -- texels of each piece's edge drawn out round it (mips don't bleed)
+local MAX_PAGES = 6               -- atlas pages = render targets (20 per owner); a repaint is done in one hook call, in place
+local MAX_VERTS = 65535 - 65535 % 3
+local HOLO_MODEL = "models/hunter/blocks/cube025x025x025.mdl"
+local SLICE = 0.002               -- seconds of building a frame at most (playbook 5.2)
+local ROOM = 0.8                  -- none once the owner's chips use this share of the CPU limit
+local POS_K = 1 / 4096            -- export_chip.py: int16 positions at 1/4096 m
+
+-- Starfall's material flags (playbook 5.3)
+local F_ADDITIVE, F_ALPHATEST, F_NOCULL, F_TRANSLUCENT = 128, 256, 8192, 2097152
+
+local Body = {}
+Body.__index = Body
+
+local function cpuLoad() for _ in next, NOJIT do end return cpuTotalAverage() / cpuMax() end
+
+-- ------------------------------------------------------------------ the file
+-- dat: the whole <car>.dat as a string. opts: {units = Source units per metre, name = a short tag for temp files}
+function Body.new(dat, opts) for _ in next, NOJIT do end
+    local self = setmetatable({}, Body)
+    local n = tonumber(sub(dat, 1, 8))
+    if not n then error("not a chip body file") end
+    self.head = json.decode(sub(dat, 9, 8 + n), true)
+    self.dat = dat
+    self.base = 8 + n                                      -- payload offset 0 = byte base + 1
+    self.body = self.head.body
+    self.units = opts.units
+    self.tag = opts.name or self.head.car
+    self.sheets = {}                                       -- sheet index (0-based) -> {path, image, copy material}
+    self.pieces = {}                                       -- piece key -> {tex, col..., page, x, y, w, h, g}
+    self.pageShelf = {}                                    -- page -> {x, y, row}
+    self.pages = 0
+    self.rt = { {} }                                       -- the page render targets
+    self.rtLive = 1
+    self.mats = {}                                         -- material key -> user material
+    self.sets = {}                                         -- built mesh sets by signature
+    self.holos = {}
+    self.meshes = {}
+    self.dirty = false                                     -- pieces placed since the last paint
+    self.dead = false
+    return self
+end
+
+-- the payload's bytes [at, at + len) (0-based offsets as the exporter wrote them)
+function Body:payload(at, len) for _ in next, NOJIT do end return sub(self.dat, self.base + at + 1, self.base + at + len) end
+
+local function texOf(self, h) for _ in next, NOJIT do end
+    local t = U.key(self.head.tex, h)
+    if t then return t, h end
+    local d = self.body.default_texture                    -- 0x55CFD0: a hash that isn't loaded binds the default
+    return U.key(self.head.tex, d), d
+end
+
+-- 0x729320 draw rule after the light update (index.html applyLights + tableTexture): per solid texture, the first
+-- record of the part's table with from == hash and to != 0 swaps in `to`; a light record's `to` is its value for the
+-- light state (0x7ADC90: headlights on in game, other lights by their bit of `bits`, nothing broken off-world).
+local function tableTexture(self, tableKey, hash, bits) for _ in next, NOJIT do end
+    local tb = tableKey and U.key(self.body.tables, tableKey)
+    if not tb then return hash end
+    for r, rec in ipairs(tb) do for _ in next, NOJIT do end
+        local to = rec[2]
+        for _, L in ipairs(self.body.lights) do for _ in next, NOJIT do end
+            if L.table == tableKey and L.record + 1 == r then
+                local on = L.light == "head" or band(bits, L.light) ~= 0
+                to = L.values[on and 2 or 1]
+                break
+            end
+        end
+        if rec[1] == hash and to ~= "00000000" then return to end
+    end
+    return hash
+end
+-- the light bit a texture lookup depends on (nil: none); the lights of a table (not 'head') are tried one by one
+local function lightBit(self, tableKey, hash) for _ in next, NOJIT do end
+    if not tableKey then return nil end
+    local off = tableTexture(self, tableKey, hash, 0)
+    for _, L in ipairs(self.body.lights) do for _ in next, NOJIT do end
+        if L.table == tableKey and L.light ~= "head" and tableTexture(self, tableKey, hash, L.light) ~= off then return L.light end
+    end
+    return nil
+end
+
+-- the light material constants of a model draw (index.html materialOf; SPEC 20.2)
+local function constantsOf(self, md, d, swaps) for _ in next, NOJIT do end
+    local B = self.body
+    local name = d.shader ~= 0xff and md.material_names[d.shader + 1] or nil
+    local sw = swaps and name and swaps[name]
+    if sw then
+        local k = string.lower(string.gsub(sw, "CRI%+0x", ""))
+        local v = U.key(B.cri_materials, k)
+        if v == "ride+0x280" then return B.ride_paint.constants
+        elseif v == "ride+0x380" then return B.ride_paint1 and B.ride_paint1.constants
+        elseif v then local m = U.key(B.materials, v); if m then return m.constants end end
+        -- CRI field 0: the swap is skipped
+    end
+    local h = d.shader == 0xff and "2c420d64" or md.materials[d.shader + 1]
+    local m = U.key(B.materials, h)
+    return m and m.constants or nil
+end
+
+local function clamp01(x) for _ in next, NOJIT do end if x < 0 then return 0 elseif x > 1 then return 1 end return x end
+
+-- the render state word (0x73B9E0): bit 2 alpha test (ALPHAREF bits 24..27 << 4), bit 3 blend (src bits 4..7, dest
+-- bits 8..11, D3DBLEND: 2 = ONE). Kind: "add" | "blend" | "test" | "solid"; ref for "test"
+local function kindOf(w) for _ in next, NOJIT do end
+    if not w then return "solid", 0 end
+    if band(w, 8) ~= 0 then
+        if band(rshift(w, 8), 15) == 2 then return "add", 0 end
+        return "blend", 0
+    end
+    if band(w, 4) ~= 0 then return "test", band(rshift(w, 24), 15) * 16 end
+    return "solid", 0
+end
+
+-- ------------------------------------------------------------------ pieces (the atlas, playbook 5.5)
+-- A piece = one texture painted with one colour rule. Placed once and kept in place, so a new piece repaints little
+-- and the meshes made before keep their uvs.
+local function pieceSpec(self, texHash, c, effect) for _ in next, NOJIT do end
+    local t, h = texOf(self, texHash)
+    local col, op = { 1, 1, 1 }, 1
+    local car = effect == "CarShader" or effect == "CARNORMALMAP"
+    local r1 = { 1, 1, 1 }
+    if c then
+        for i = 1, 3 do for _ in next, NOJIT do end col[i] = clamp01(c.cvDiffuseMin[i] + c.cvDiffuseRange[i]) end
+        op = clamp01(c.cvDiffuseMin[4] + c.cvDiffuseRange[4])
+        local W, s = c.cvFlakes[3] + c.cvFlakes[4], c.cvVinylScales[1]
+        for i = 1, 3 do for _ in next, NOJIT do end r1[i] = s * (col[i] - W) + W end
+    end
+    local k = effect == "CARNORMALMAP" and 0.5 or 1
+    local kind, ref = kindOf(t and t.state)
+    local function q(x) for _ in next, NOJIT do end return floor(clamp01(x) * 255 + 0.5) end
+    local spec = { tex = h, t = t, car = car, kind = kind, ref = ref,
+        fill = { q(k * col[1]), q(k * col[2]), q(k * col[3]) }, mul = { q(r1[1]), q(r1[2]), q(r1[3]) },
+        col = { q(col[1]), q(col[2]), q(col[3]) }, a = q(op) }
+    spec.key = table.concat({ h, car and "c" or "m", kind, spec.fill[1], spec.fill[2], spec.fill[3], spec.mul[1], spec.mul[2],
+        spec.mul[3], spec.col[1], spec.col[2], spec.col[3], spec.a }, ",")
+    return spec
+end
+
+-- place a piece on the pages: skyline bottom-left packing (pieces arrive one by one and keep their places; never
+-- halved: a texture bigger than a page is drawn through its own material)
+local function skylineFit(sky, W, H) for _ in next, NOJIT do end
+    local bestY, bestX, bestI = nil, nil, nil
+    for i = 1, #sky do for _ in next, NOJIT do end
+        local x = sky[i].x
+        if x + W <= PAGE then
+            local y, j, reach = 0, i, x + W
+            while j <= #sky and sky[j].x < reach do for _ in next, NOJIT do end
+                if sky[j].y > y then y = sky[j].y end
+                j = j + 1
+            end
+            if y + H <= PAGE and (bestY == nil or y < bestY or (y == bestY and x < bestX)) then bestY, bestX, bestI = y, x, i end
+        end
+    end
+    return bestX, bestY, bestI
+end
+local function skylineAdd(sky, x, y, W, H) for _ in next, NOJIT do end
+    local out, reach = {}, x + W
+    for _, s in ipairs(sky) do for _ in next, NOJIT do end
+        local e = s.x + s.w
+        if e <= x or s.x >= reach then out[#out + 1] = s
+        else
+            if s.x < x then out[#out + 1] = { x = s.x, y = s.y, w = x - s.x } end
+            if e > reach then out[#out + 1] = { x = reach, y = s.y, w = e - reach } end
+        end
+    end
+    out[#out + 1] = { x = x, y = y + H, w = W }
+    table.sort(out, function(a, b) for _ in next, NOJIT do end return a.x < b.x end)
+    -- neighbours at the same height merged
+    local m = {}
+    for _, s in ipairs(out) do for _ in next, NOJIT do end
+        local l = m[#m]
+        if l and l.y == s.y and l.x + l.w == s.x then l.w = l.w + s.w else m[#m + 1] = { x = s.x, y = s.y, w = s.w } end
+    end
+    return m
+end
+local function place(self, sp) for _ in next, NOJIT do end
+    local t = sp.t
+    local w, h = t.w, t.h
+    local gx = w + 2 * GUTTER <= PAGE and GUTTER or floor((PAGE - w) / 2)
+    local gy = h + 2 * GUTTER <= PAGE and GUTTER or floor((PAGE - h) / 2)
+    local W, H = w + 2 * gx, h + 2 * gy
+    for p = 1, MAX_PAGES do for _ in next, NOJIT do end
+        local sky = self.pageShelf[p]
+        if not sky then sky = { { x = 0, y = 0, w = PAGE } }; self.pageShelf[p] = sky end
+        local x, y = skylineFit(sky, W, H)
+        if x then
+            self.pageShelf[p] = skylineAdd(sky, x, y, W, H)
+            if p > self.pages then self.pages = p end
+            sp.page, sp.x, sp.y, sp.w, sp.h, sp.gx, sp.gy = p, x + gx, y + gy, w, h, gx, gy
+            return
+        end
+    end
+    error("the car's pieces need more than " .. MAX_PAGES .. " atlas pages")
+end
+
+function Body:piece(texHash, c, effect) for _ in next, NOJIT do end
+    local sp = pieceSpec(self, texHash, c, effect)
+    local had = self.pieces[sp.key]
+    if had then return had end
+    if not sp.t then return nil end                        -- no texture at all (no default either): not drawn
+    if not sp.t.direct then place(self, sp); self.dirty = true end
+    self.pieces[sp.key] = sp
+    return sp
+end
+
+-- ------------------------------------------------------------------ sheets: the PNGs as image materials
+function Body:sheet(i) for _ in next, NOJIT do end
+    local S = self.sheets[i]
+    if S then return S end
+    local info = self.head.sheets[i + 1]
+    local name = "nfsc_" .. self.tag .. "_" .. self.head.stamp .. "_" .. i .. ".png"
+    local path = file.existsTemp(name) or file.writeTemp(name, self:payload(info.at, info.size))
+    local image = material.createFromImage(path, "smooth")
+    S = { path = path, image = image, w = info.w, h = info.h, warm = false }
+    self.sheets[i] = S
+    return S
+end
+
+-- the copy material: an image's own can't be changed, so a user material takes each sheet's texture in turn and reads
+-- and writes in gamma space (playbook 5.5)
+function Body:copyMaterial() for _ in next, NOJIT do end
+    if self.copy then return self.copy end
+    local m = material.create("UnlitGeneric")
+    m:setInt("$flags", 16 + 32 + 32768)                     -- VERTEXCOLOR + VERTEXALPHA + IGNOREZ
+    m:setInt("$gammacolorread", 1)
+    m:setInt("$linearwrite", 1)
+    m:recompute()
+    self.copy = m
+    return m
+end
+
+local function bind(self, S) for _ in next, NOJIT do end
+    local m = self.copy
+    m:setTexture("$basetexture", S.image:getTexture("$basetexture"))
+    m:recompute()
+    render.setMaterial(m)
+end
+
+-- the piece's texture (its sheet sub-rect) over x, y, w, h and its edges out into the gutter (UVHack, 5.6)
+local function cover(sp, S) for _ in next, NOJIT do end
+    local t = sp.t
+    local u0, v0 = t.x / S.w, t.y / S.h
+    local u1, v1 = (t.x + t.w) / S.w, (t.y + t.h) / S.h
+    local x, y, w, h, gx, gy = sp.x, sp.y, sp.w, sp.h, sp.gx, sp.gy
+    render.drawTexturedRectUVFast(x, y, w, h, u0, v0, u1, v1, true)
+    if gx > 0 then
+        render.drawTexturedRectUVFast(x - gx, y, gx, h, u0, v0, u0, v1, true)
+        render.drawTexturedRectUVFast(x + w, y, gx, h, u1, v0, u1, v1, true)
+    end
+    if gy > 0 then
+        render.drawTexturedRectUVFast(x - gx, y - gy, w + 2 * gx, gy, u0, v0, u1, v0, true)
+        render.drawTexturedRectUVFast(x - gx, y + h, w + 2 * gx, gy, u0, v1, u1, v1, true)
+    end
+end
+
+-- ------------------------------------------------------------------ painting (renderoffscreen hook)
+-- Warm one frame (the first draw of a new image comes out empty while Source uploads it), paint the next (5.5).
+function Body:offscreen() for _ in next, NOJIT do end
+    if self.dead or not self.dirty then return end
+    self:copyMaterial()
+    local buf = 1
+    if not self.warmed then
+        for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end
+            local S = self.sheets[i]
+            if not S then return end                       -- the build makes them (think)
+            if not S.warm then
+                local rt = self:target(buf, 1)
+                render.selectRenderTarget(rt)
+                bind(self, S)
+                render.setRGBA(255, 255, 255, 255)
+                render.drawTexturedRectFast(0, 0, 1, 1)
+                render.selectRenderTarget()
+                S.warm = true
+            end
+        end
+        self.warmed = true
+        return
+    end
+    for p = 1, self.pages do for _ in next, NOJIT do end
+        render.selectRenderTarget(self:target(buf, p))
+        render.clearRGBA(0, 0, 0, 0, true)
+        for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
+            if sp.page == p then self:paintPiece(sp) end
+        end
+        render.overrideBlend(false)
+    end
+    render.selectRenderTarget()
+    self.rtLive = buf
+    for key, m in pairs(self.mats) do for _ in next, NOJIT do end
+        local page = tonumber(string.match(key, "#(%d+)$"))
+        if page then m:setTextureRenderTarget("$basetexture", self.rt[buf][page]); m:recompute() end
+    end
+    self.dirty, self.warmed = false, false
+    self.painted = true
+end
+
+function Body:target(buf, page) for _ in next, NOJIT do end
+    local B = self.rt[buf]
+    if not B[page] then
+        local name = "nfsc_" .. self.tag .. "_" .. page
+        render.createRenderTarget(name)                    -- named only once made (a failed create keeps no name)
+        B[page] = name
+    end
+    return B[page]
+end
+
+function Body:paintPiece(sp) for _ in next, NOJIT do end
+    local S = self:sheet(sp.t.sheet)
+    local x, y, w, h, gx, gy = sp.x, sp.y, sp.w, sp.h, sp.gx, sp.gy
+    local opaque = sp.kind == "solid"
+    if sp.car then
+        -- base = lerp(k v1, r1 t.rgb, t.a): the paint, then the texture over it by its own alpha
+        render.overrideBlend(true, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
+        render.setRGBA(sp.fill[1], sp.fill[2], sp.fill[3], opaque and 255 or 0)
+        render.drawRectFast(x - gx, y - gy, w + 2 * gx, h + 2 * gy)
+        bind(self, S)
+        render.overrideBlend(true, BLEND.SRC_ALPHA, BLEND.ONE_MINUS_SRC_ALPHA, BLENDFUNC.ADD, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD)
+        render.setRGBA(sp.mul[1], sp.mul[2], sp.mul[3], 255)
+        cover(sp, S)
+        if not opaque then
+            -- alpha = t.a v1.w, the colour kept
+            render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
+            render.setRGBA(255, 255, 255, sp.a)
+            cover(sp, S)
+        end
+    else
+        -- tex x colour (alpha x opacity)
+        bind(self, S)
+        render.overrideBlend(true, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
+        render.setRGBA(sp.col[1], sp.col[2], sp.col[3], opaque and 255 or sp.a)
+        cover(sp, S)
+        if opaque then
+            render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
+            render.setRGBA(255, 255, 255, 255)
+            render.drawRectFast(x - gx, y - gy, w + 2 * gx, h + 2 * gy)
+        end
+    end
+end
+
+-- ------------------------------------------------------------------ materials
+local KIND_FLAGS = { solid = F_NOCULL, test = F_NOCULL + F_ALPHATEST, blend = F_NOCULL + F_TRANSLUCENT, add = F_NOCULL + F_ADDITIVE }
+
+-- the material of a piece: atlas pieces share one per (kind, alpha ref, page); a texture larger than a page has its
+-- own (its image's texture, the colour as $color2)
+function Body:materialFor(sp) for _ in next, NOJIT do end
+    local key
+    if sp.t.direct then key = "direct:" .. sp.key else key = sp.kind .. ":" .. sp.ref .. "#" .. sp.page end
+    local m = self.mats[key]
+    if m then return m, key end
+    m = material.create("VertexLitGeneric")
+    m:setInt("$flags", KIND_FLAGS[sp.kind])
+    if sp.kind == "test" then m:setFloat("$alphatestreference", sp.ref / 255) end
+    if sp.t.direct then
+        local S = self:sheet(sp.t.sheet)
+        m:setTexture("$basetexture", S.image:getTexture("$basetexture"))
+        local c = sp.car and sp.mul or sp.col
+        m:setVector("$color2", Vector(c[1] / 255, c[2] / 255, c[3] / 255))
+        if sp.kind ~= "solid" then m:setFloat("$alpha", sp.a / 255) end
+    elseif self.painted and self.rt[self.rtLive][sp.page] then
+        m:setTextureRenderTarget("$basetexture", self.rt[self.rtLive][sp.page])
+    end                                                    -- (a new page's material gets it at the next paint)
+    m:recompute()
+    self.mats[key] = m
+    return m, key
+end
+
+-- ------------------------------------------------------------------ meshes
+-- D3D row-vector matrices (p' = p M), 1-based 16-arrays
+local function mmulRaw(a, b) for _ in next, NOJIT do end
+    local o = {}
+    for r = 0, 3 do for _ in next, NOJIT do end
+        local r4 = r * 4
+        local a0, a1, a2, a3 = a[r4 + 1], a[r4 + 2], a[r4 + 3], a[r4 + 4]
+        for c = 1, 4 do for _ in next, NOJIT do end o[r4 + c] = a0 * b[c] + a1 * b[4 + c] + a2 * b[8 + c] + a3 * b[12 + c] end
+    end
+    return o
+end
+-- inverse of a rigid matrix (rotation rows orthonormal): R^T and -t R^T
+local function invRigid(m) for _ in next, NOJIT do end
+    local o = { m[1], m[5], m[9], 0, m[2], m[6], m[10], 0, m[3], m[7], m[11], 0, 0, 0, 0, 1 }
+    local tx, ty, tz = m[13], m[14], m[15]
+    o[13] = -(tx * o[1] + ty * o[5] + tz * o[9])
+    o[14] = -(tx * o[2] + ty * o[6] + tz * o[10])
+    o[15] = -(tx * o[3] + ty * o[7] + tz * o[11])
+    return o
+end
+Body.mmul, Body.invRigid = mmulRaw, invRigid
+
+-- the triangles of one model draw, as Starfall mesh vertices in the frame R (a D3D matrix taking model space to the
+-- holder's frame, W metres; nil = identity), on the piece's place. Appends to list; yields as it goes.
+local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
+    local U_ = self.units
+    local base = self.base + d.at
+    local s = self.dat
+    local verts = {}
+    local u0, v0, us, vs = 0, 0, 1, 1
+    if not sp.t.direct then u0, v0, us, vs = sp.x / PAGE, sp.y / PAGE, sp.w / PAGE, sp.h / PAGE end
+    local r1, r2, r3, r5, r6, r7, r9, r10, r11, t1, t2, t3 = 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0
+    if R then r1, r2, r3, r5, r6, r7, r9, r10, r11, t1, t2, t3 = R[1], R[2], R[3], R[5], R[6], R[7], R[9], R[10], R[11], R[13], R[14], R[15] end
+    local p = base + 1
+    for i = 1, d.nv do for _ in next, NOJIT do end
+        local x0, x1, y0, y1, z0, z1, nx, ny, nz, a0, a1, b0, b1 = byte(s, p, p + 12)
+        local x, y, z = x0 + x1 * 256, y0 + y1 * 256, z0 + z1 * 256
+        if x >= 32768 then x = x - 65536 end
+        if y >= 32768 then y = y - 65536 end
+        if z >= 32768 then z = z - 65536 end
+        if nx >= 128 then nx = nx - 256 end
+        if ny >= 128 then ny = ny - 256 end
+        if nz >= 128 then nz = nz - 256 end
+        x, y, z = x * POS_K, y * POS_K, z * POS_K
+        nx, ny, nz = nx / 127, ny / 127, nz / 127
+        local wx, wy, wz = x * r1 + y * r5 + z * r9 + t1, x * r2 + y * r6 + z * r10 + t2, x * r3 + y * r7 + z * r11 + t3
+        local mx, my, mz = nx * r1 + ny * r5 + nz * r9, nx * r2 + ny * r6 + nz * r10, nx * r3 + ny * r7 + nz * r11
+        local u, v = (a0 + a1 * 256) / 65535, (b0 + b1 * 256) / 65535
+        verts[i] = { pos = Vector(wx * U_, wy * U_, wz * U_), normal = Vector(mx, my, mz), u = u0 + u * us, v = v0 + v * vs }
+        p = p + 13
+        if i % 200 == 0 then coroutine.yield() end
+    end
+    p = self.base + d.ia + 1                               -- the indices (2-aligned after the vertices)
+    for i = 1, d.ni do for _ in next, NOJIT do end
+        local a, b = byte(s, p, p + 1)
+        list[#list + 1] = verts[a + b * 256 + 1]
+        p = p + 2
+        if i % 600 == 0 then coroutine.yield() end
+    end
+end
+
+-- a group's vertex list as meshes of at most MAX_VERTS (created here, kept in self.meshes)
+local function makeMeshes(self, list, out) for _ in next, NOJIT do end
+    for from = 1, #list, MAX_VERTS do for _ in next, NOJIT do end
+        local part = {}
+        for i = from, min(#list, from + MAX_VERTS - 1) do for _ in next, NOJIT do end part[#part + 1] = list[i] end
+        if #part >= 3 then
+            local m = mesh.createFromTable(part, true)
+            self.meshes[#self.meshes + 1] = m
+            out[#out + 1] = m
+        end
+        coroutine.yield()
+    end
+end
+
+-- ------------------------------------------------------------------ building a draw list's set
+-- The draw list's signature: what is drawn (slot, model, the moving entries' identity). Lights are not part of it:
+-- a light-driven draw is built in both states and switched by visibility.
+local function signature(list) for _ in next, NOJIT do end
+    local t = {}
+    for _, e in ipairs(list) do for _ in next, NOJIT do end
+        if e.model ~= "DEBUG_LOD_CUBE" then t[#t + 1] = e.slot .. ":" .. e.model .. ":" .. (e.wheel or "") .. ":" .. (e.dual or "") .. ":" .. (e.tip or "") end
+    end
+    return table.concat(t, "|")
+end
+local function movingKey(e) for _ in next, NOJIT do end return e.slot .. ":" .. e.wheel .. ":" .. (e.dual or 0) end
+
+-- groups[key] = {mat, list, light = nil | {bit, state}}; key = material key .. "|" .. light .. "|" .. state
+local function groupAdd(groups, key, mat, light, kind) for _ in next, NOJIT do end
+    local g = groups[key]
+    if not g then g = { mat = mat, list = {}, light = light, kind = kind }; groups[key] = g end
+    return g
+end
+
+-- the pieces of one model draw: one, or one per state of the light bit its texture follows
+local function drawPieces(self, e, md, d) for _ in next, NOJIT do end
+    local part = nil
+    for _, p in ipairs(self.body.parts) do for _ in next, NOJIT do end if p.slot == e.slot then part = p; break end end
+    local partTable = e.table or (part and part.table and part.table[1]) or nil
+    local tex0 = d.tex and d.tex[1]
+    if not tex0 then return {} end
+    local c = constantsOf(self, md, d, e.swaps)
+    local bit_ = lightBit(self, partTable, tex0)
+    if not bit_ then
+        local sp = self:piece(tableTexture(self, partTable, tex0, 0), c, d.effect)
+        return sp and { { sp = sp } } or {}
+    end
+    local out = {}
+    for state = 0, 1 do for _ in next, NOJIT do end
+        local sp = self:piece(tableTexture(self, partTable, tex0, state == 1 and bit_ or 0), c, d.effect)
+        if sp then out[#out + 1] = { sp = sp, light = { bit = bit_, state = state } } end
+    end
+    return out
+end
+
+-- the coroutine body: every non-moving entry merged into groups in the body pivot's frame (Md), every moving entry
+-- (wheels, brakes) its own groups in model space, placed by render matrix each frame
+function Body:buildSet(list, Md) for _ in next, NOJIT do end
+    local set = { groups = {}, moving = {}, holos = {} }
+    for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end self:sheet(i); coroutine.yield() end   -- temp files written here, not in a render hook
+    local Mi = invRigid(Md)
+    for _, e in ipairs(list) do for _ in next, NOJIT do end
+        local md = e.model ~= "DEBUG_LOD_CUBE" and U.key(self.body.models, e.model) or nil
+        if md then
+            local moving = e.wheel ~= nil
+            local R = (not moving) and mmulRaw(e.matrix, Mi) or nil
+            local holder = set.groups
+            if moving then
+                local k = movingKey(e)
+                set.moving[k] = set.moving[k] or { groups = {} }
+                holder = set.moving[k].groups
+            end
+            for _, d in ipairs(md.draws) do for _ in next, NOJIT do end
+                for _, P in ipairs(drawPieces(self, e, md, d)) do for _ in next, NOJIT do end
+                    local _, mkey = self:materialFor(P.sp)
+                    local lk = P.light and (P.light.bit .. ":" .. P.light.state) or "-"
+                    local g = groupAdd(holder, mkey .. "|" .. lk, mkey, P.light, P.sp.kind)
+                    addDraw(self, g.list, d, P.sp, R)
+                end
+            end
+        end
+        coroutine.yield()
+    end
+    local function finish(groups) for _ in next, NOJIT do end
+        for _, g in pairs(groups) do for _ in next, NOJIT do end
+            g.meshes = {}
+            makeMeshes(self, g.list, g.meshes)
+            g.list = nil
+        end
+    end
+    finish(set.groups)
+    for _, m in pairs(set.moving) do for _ in next, NOJIT do end finish(m.groups) end
+    return set
+end
+
+-- holograms for a built set (in think: holograms can't be made in a render hook). pivot: the body's frame.
+function Body:showSet(set, pivot) for _ in next, NOJIT do end
+    local size = Vector(400, 400, 200)
+    local function holo(g, parent) for _ in next, NOJIT do end
+        local made = {}
+        for _, m in ipairs(g.meshes) do for _ in next, NOJIT do end
+            local h = holograms.create(parent:getPos(), parent:getAngles(), HOLO_MODEL)
+            h:setMesh(m)
+            h:setMeshMaterial(self.mats[g.mat])
+            h:setRenderBounds(-size, size)
+            h:setParent(parent)
+            if g.kind == "blend" or g.kind == "add" then h:setRenderGroup(RENDERGROUP.TRANSLUCENT) end
+            self.holos[#self.holos + 1] = h
+            made[#made + 1] = h
+        end
+        g.holos = made
+    end
+    for _, g in pairs(set.groups) do for _ in next, NOJIT do end holo(g, pivot) end
+    for _, mv in pairs(set.moving) do for _ in next, NOJIT do end
+        for _, g in pairs(mv.groups) do for _ in next, NOJIT do end holo(g, pivot) end
+    end
+    set.shown = true
+end
+
+-- ------------------------------------------------------------------ per frame
+-- A frame's D3D matrix (W metres) as the VMatrix Source applies to a hologram's model (column vectors, units)
+local function vmatrix(m, units, out) for _ in next, NOJIT do end
+    out:setUnpacked(m[1], m[5], m[9], m[13] * units,
+                    m[2], m[6], m[10], m[14] * units,
+                    m[3], m[7], m[11], m[15] * units,
+                    0, 0, 0, 1)
+    return out
+end
+Body.vmatrix = vmatrix
+
+local freeSet                                              -- (below: a set's meshes destroyed)
+-- think: build the set the draw list asks for (paced), show it once the atlas is painted, place the moving parts.
+-- list: nfsc_draw.lua's draw list (W); Md: the body frame matrix the list's body entries are relative to;
+-- pivot: the hologram standing at Md (the caller moves it); lights: pkt.lightsOn.
+function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
+    if self.dead then return false end
+    local sig = signature(list)
+    local set = self.sets[sig]
+    if not set and not self.thread then
+        local L, M = list, Md
+        self.thread = coroutine.create(function() for _ in next, NOJIT do end self.sets[sig] = self:buildSet(L, M) end)
+    end
+    if self.thread then
+        local from = timer.systime()
+        while self.thread and timer.systime() - from < SLICE and cpuLoad() < ROOM do for _ in next, NOJIT do end
+            local ok, res = pcall(coroutine.resume, self.thread)
+            if not ok then self.dead = true; self.thread = nil; error("the car's body failed: " .. tostring(res)) end
+            -- (Starfall's resume is unprotected and returns only what's yielded: the set is stored by the coroutine)
+            if coroutine.status(self.thread) == "dead" then self.thread = nil end
+        end
+    end
+    -- the asked set once built and painted, else the one shown (its pieces keep their places through a repaint)
+    set = self.sets[sig]
+    if not set or self.dirty or not self.painted then set = self.current end
+    if not set then return false end
+    if not set.shown then self:showSet(set, pivot) end
+    if set ~= self.current then
+        -- the set it replaces lets its holograms go (200 per owner); its meshes stay cached for a while (KEEP_SETS)
+        if self.current then
+            if self.retired == self.current then freeSet(self, self.current); self.retired = nil
+            else self:dropHolos(self.current) end
+        end
+        self.current = set
+        set.used = timer.realtime()
+        self:evict()
+        for _, g in pairs(set.groups) do for _ in next, NOJIT do end for _, h in ipairs(g.holos) do for _ in next, NOJIT do end h:setNoDraw(false) end end
+    end
+    -- moving parts: their render matrices relative to the pivot; light-driven groups by the light state
+    local Mi = invRigid(Md)
+    self.vm = self.vm or {}
+    local seen = {}
+    for _, e in ipairs(list) do for _ in next, NOJIT do end
+        if e.wheel ~= nil then
+            local mv = set.moving[movingKey(e)]
+            if mv then
+                local k = movingKey(e)
+                seen[k] = true
+                local vm = self.vm[k] or Matrix()
+                self.vm[k] = vmatrix(mmulRaw(e.matrix, Mi), self.units, vm)
+                for _, g in pairs(mv.groups) do for _ in next, NOJIT do end
+                    for _, h in ipairs(g.holos) do for _ in next, NOJIT do end h:setRenderMatrix(vm); h:setNoDraw(false) end
+                end
+            end
+        end
+    end
+    for k, mv in pairs(set.moving) do for _ in next, NOJIT do end
+        if not seen[k] then for _, g in pairs(mv.groups) do for _ in next, NOJIT do end for _, h in ipairs(g.holos) do for _ in next, NOJIT do end h:setNoDraw(true) end end end
+    end
+    local function lit(g) for _ in next, NOJIT do end
+        if not g.light then return true end
+        local on = band(lights or 0, g.light.bit) ~= 0
+        return on == (g.light.state == 1)
+    end
+    for _, g in pairs(set.groups) do for _ in next, NOJIT do end
+        if g.light then local show = lit(g); for _, h in ipairs(g.holos) do for _ in next, NOJIT do end h:setNoDraw(not show) end end
+    end
+    for k, mv in pairs(set.moving) do for _ in next, NOJIT do end
+        if seen[k] then for _, g in pairs(mv.groups) do for _ in next, NOJIT do end if g.light then local show = lit(g); for _, h in ipairs(g.holos) do for _ in next, NOJIT do end h:setNoDraw(not show) end end end end
+    end
+    return true
+end
+
+-- a set's holograms removed (it can be shown again: showSet makes them anew from its meshes)
+function Body:dropHolos(set) for _ in next, NOJIT do end
+    local function drop(g) for _ in next, NOJIT do end
+        for _, h in ipairs(g.holos or {}) do for _ in next, NOJIT do end
+            if h:isValid() then h:remove() end
+            for i = #self.holos, 1, -1 do for _ in next, NOJIT do end if self.holos[i] == h then table.remove(self.holos, i); break end end
+        end
+        g.holos = nil
+    end
+    for _, g in pairs(set.groups) do for _ in next, NOJIT do end drop(g) end
+    for _, mv in pairs(set.moving) do for _ in next, NOJIT do end for _, g in pairs(mv.groups) do for _ in next, NOJIT do end drop(g) end end
+    set.shown = false
+end
+-- a set's meshes destroyed (its holograms first)
+freeSet = function(self, set) for _ in next, NOJIT do end
+    if set.shown then self:dropHolos(set) end
+    local function free(g) for _ in next, NOJIT do end
+        for _, m in ipairs(g.meshes or {}) do for _ in next, NOJIT do end
+            m:destroy()
+            for k = #self.meshes, 1, -1 do for _ in next, NOJIT do end if self.meshes[k] == m then table.remove(self.meshes, k); break end end
+        end
+        g.meshes = {}
+    end
+    for _, g in pairs(set.groups) do for _ in next, NOJIT do end free(g) end
+    for _, mv in pairs(set.moving) do for _ in next, NOJIT do end for _, g in pairs(mv.groups) do for _ in next, NOJIT do end free(g) end end
+end
+-- the meshes of all but the KEEP_SETS most recently shown sets destroyed (1000 meshes / 1M triangles per owner)
+local KEEP_SETS = 3
+function Body:evict() for _ in next, NOJIT do end
+    local list = {}
+    for sig, set in pairs(self.sets) do for _ in next, NOJIT do end list[#list + 1] = { sig = sig, set = set } end
+    if #list <= KEEP_SETS then return end
+    table.sort(list, function(a, b) for _ in next, NOJIT do end return (a.set.used or 0) > (b.set.used or 0) end)
+    for i = KEEP_SETS + 1, #list do for _ in next, NOJIT do end
+        local set = list[i].set
+        if set ~= self.current then
+            freeSet(self, set)
+            self.sets[list[i].sig] = nil
+        end
+    end
+end
+-- the body's colours changed (the G menu's paint / tint: body.cri_materials, body.ride_paint): every built set is
+-- stale. The shown one stays up until its rebuild is painted, then goes; a nearly full atlas starts over (one repaint).
+function Body:invalidate() for _ in next, NOJIT do end
+    self.thread = nil
+    for _, set in pairs(self.sets) do for _ in next, NOJIT do end if set ~= self.current then freeSet(self, set) end end
+    self.sets = {}
+    if self.current then self.retired = self.current end
+    if self.pages >= MAX_PAGES - 1 then
+        self.pieces, self.pageShelf, self.pages, self.painted, self.dirty = {}, {}, 0, false, true
+    end
+end
+
+-- out of sight (a far watcher, Phase 14): the shown set's holograms go, its meshes stay cached; think shows it again
+function Body:hide() for _ in next, NOJIT do end
+    if self.current then self:dropHolos(self.current); self.current = nil end
+end
+
+-- everything let go: holograms, meshes, materials, render targets, images (playbook 5.2 'Unloading')
+function Body:destroy() for _ in next, NOJIT do end
+    self.dead, self.thread = true, nil
+    for _, h in ipairs(self.holos) do for _ in next, NOJIT do end if h:isValid() then h:remove() end end
+    for _, m in ipairs(self.meshes) do for _ in next, NOJIT do end m:destroy() end
+    for _, m in pairs(self.mats) do for _ in next, NOJIT do end m:destroy() end
+    if self.copy then self.copy:destroy() end
+    for _, name in pairs(self.rt[1]) do for _ in next, NOJIT do end pcall(render.destroyRenderTarget, name) end
+    self.holos, self.meshes, self.mats, self.sets, self.current = {}, {}, {}, {}, nil
+end
+
+return Body
