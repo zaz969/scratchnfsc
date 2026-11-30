@@ -297,6 +297,7 @@ function M:frame(dt, load) for _ in next, NOJIT do end
         self.acc = 0
         self.mask = u32(self.held)
         self.held = 0
+        if self.mask ~= 0 then self.touched = true end   -- keys used: the record may have changed (nfsc_cl.lua saves it)
         self.host:frame(fdt)
         self.draw.polys = self.E:render()
         self.draw:layout()

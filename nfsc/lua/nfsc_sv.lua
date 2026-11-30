@@ -28,6 +28,9 @@ local controller = owner()
 local lastRaw = nil                 -- the newest snapshot, for clients that come later (a resting car sends none)
 local lastRec = nil                 -- the customize record the driver last closed the G menu with: {look, record}
 local carGen = 0                    -- counts the car changes (nfsc_car): a client loads each generation anew
+-- the car's owner (nfsc_claim): the SteamID of the player who took it at their first G; their client keeps their setups
+-- (nfsc_cl.lua "saved setups") and puts them on this chip's car. Kept while the chip lives (a rejoin keeps it).
+local takerId = nil
 
 local function axesToAngle(fx, fy, fz, lz, uz) for _ in next, NOJIT do end
     return Angle(atan2(-fz, sqrt(fx * fx + fy * fy)) * RAD_DEG, atan2(fy, fx) * RAD_DEG, atan2(lz, uz) * RAD_DEG)
@@ -73,6 +76,7 @@ local function tellDriver(to) for _ in next, NOJIT do end
     if c then net.writeEntity(c) end
     net.writeUInt(#seats, 8)
     for _, s in ipairs(seats) do for _ in next, NOJIT do end net.writeUInt(s:entIndex(), 16) end
+    net.writeString(takerId or "")
     net.send(to)
 end
 
@@ -96,8 +100,18 @@ net.receive("nfsc_hello", function(_, ply) for _ in next, NOJIT do end
 end)
 
 -- the G menu's record (nfsc_menucl.lua): from the driver (or the controller), kept and passed on to everyone else
+local function isTaker(p) for _ in next, NOJIT do end return takerId ~= nil and p:isValid() and p:getSteamID() == takerId end
+-- who may change the car (its record, its model): its owner once it has one, before that the driver (or controller)
+local function mayChange(p) for _ in next, NOJIT do end if takerId then return isTaker(p) end return p == driverNow or p == controller end
+-- Take Ownership: the driver, while the car is no one's
+net.receive("nfsc_claim", function(_, from) for _ in next, NOJIT do end
+    if takerId or from ~= driverNow or not from:isValid() then return end
+    takerId = from:getSteamID()
+    tellDriver(nil)
+end)
+
 net.receive("nfsc_rec", function(_, from) for _ in next, NOJIT do end
-    if from ~= driverNow and from ~= controller then return end
+    if not mayChange(from) then return end
     local ln = net.readUInt(16)                             -- the look (nfsc_menucl.lua encodeLook), then the record
     local look = net.readData(ln)
     local n = net.readUInt(16)
@@ -117,7 +131,7 @@ end)
 -- the G menu's car list (CAR SELECT, PORT_EXCEPTIONS 24): the driver's (or the controller's) choice becomes the car for
 -- everyone; the record of the last car goes (the new car starts stock)
 net.receive("nfsc_car", function(_, from) for _ in next, NOJIT do end
-    if from ~= driverNow and from ~= controller then return end
+    if not mayChange(from) then return end
     local name = net.readString()
     if #name == 0 or #name > 40 or not string.match(name, "^[%w_]+$") then return end
     CONFIG.CAR = name
