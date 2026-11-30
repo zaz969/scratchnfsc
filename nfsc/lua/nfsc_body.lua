@@ -78,21 +78,42 @@ function Body.source(dat, tag) for _ in next, NOJIT do end
     if not n then error("not a chip data file") end
     return { dat = dat, base = 8 + n, head = json.decode(sub(dat, 9, 8 + n), true), tag = tag }
 end
--- a source's textures (head.tex / head.sheets, as <car>.dat's) added to the body's: a hash the body has keeps its own
-function Body:addTextures(src) for _ in next, NOJIT do end
-    local T, S = self.head.tex, self.head.sheets
+-- a source's textures (head.tex / head.sheets, as <car>.dat's) added to the body's: a hash the body has keeps its own.
+-- A source's sheets are appended once (src.sheetOff).
+local function sheetsOf(self, src) for _ in next, NOJIT do end
+    if src.sheetOff then return src.sheetOff end
+    local S = self.head.sheets
     local off = #S
     for i, info in ipairs(src.head.sheets or {}) do for _ in next, NOJIT do end
         S[off + i] = { at = info.at, size = info.size, w = info.w, h = info.h, src = src }
     end
+    src.sheetOff = off
+    return off
+end
+local function texCopy(t, off) for _ in next, NOJIT do end
+    local c = {}
+    for f, v in pairs(t) do for _ in next, NOJIT do end c[f] = v end
+    c.sheet = t.sheet + off
+    return c
+end
+function Body:addTextures(src) for _ in next, NOJIT do end
+    local T = self.head.tex
+    local off = sheetsOf(self, src)
     for k, t in pairs(src.head.tex or {}) do for _ in next, NOJIT do end
-        if U.key(T, k) == nil then
-            local c = {}
-            for f, v in pairs(t) do for _ in next, NOJIT do end c[f] = v end
-            c.sheet = t.sheet + off
-            T[k] = c
-        end
+        if U.key(T, k) == nil then T[k] = texCopy(t, off) end
     end
+end
+-- the texture `hash` drawn from a source's texture `key` instead (the rim's DUMMY_WHEEL composite, 0x7C3E20 writing
+-- level 0 of the dest): keeps the dest's own render state; src = nil puts the body's own texture back
+function Body:replaceTexture(hash, src, key) for _ in next, NOJIT do end
+    local T = self.head.tex
+    self.texOwn = self.texOwn or {}
+    if self.texOwn[hash] == nil then self.texOwn[hash] = U.key(T, hash) or false end
+    local own = self.texOwn[hash]
+    if not src then T[hash] = own or nil; return end
+    local c = texCopy(U.key(src.head.tex, key), sheetsOf(self, src))
+    if own then c.state = own.state end
+    T[hash] = c
 end
 
 local function texOf(self, h) for _ in next, NOJIT do end
@@ -183,7 +204,7 @@ local function pieceSpec(self, texHash, c, effect) for _ in next, NOJIT do end
     local spec = { tex = h, t = t, car = car, kind = kind, ref = ref,
         fill = { q(k * col[1]), q(k * col[2]), q(k * col[3]) }, mul = { q(r1[1]), q(r1[2]), q(r1[3]) },
         col = { q(col[1]), q(col[2]), q(col[3]) }, a = q(op) }
-    spec.key = table.concat({ h, car and "c" or "m", kind, spec.fill[1], spec.fill[2], spec.fill[3], spec.mul[1], spec.mul[2],
+    spec.key = table.concat({ h, t and (t.sheet .. "/" .. t.x .. "/" .. t.y) or "-", car and "c" or "m", kind, spec.fill[1], spec.fill[2], spec.fill[3], spec.mul[1], spec.mul[2],
         spec.mul[3], spec.col[1], spec.col[2], spec.col[3], spec.a }, ",")
     return spec
 end
@@ -459,6 +480,8 @@ local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
     local r1, r2, r3, r5, r6, r7, r9, r10, r11, t1, t2, t3 = 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0
     if R then r1, r2, r3, r5, r6, r7, r9, r10, r11, t1, t2, t3 = R[1], R[2], R[3], R[5], R[6], R[7], R[9], R[10], R[11], R[13], R[14], R[15] end
     local p = base + 1
+    local MD = d.morphD                                    -- Autosculpt: the base solid's offsets (nfsc_sculpt.lua geometry)
+    local pp = MD and (src.base + d.prov + 1)
     for i = 1, d.nv do for _ in next, NOJIT do end
         local x0, x1, y0, y1, z0, z1, nx, ny, nz, a0, a1, b0, b1 = byte(s, p, p + 12)
         local x, y, z = x0 + x1 * 256, y0 + y1 * 256, z0 + z1 * 256
@@ -470,9 +493,32 @@ local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
         if nz >= 128 then nz = nz - 256 end
         x, y, z = x * POS_K, y * POS_K, z * POS_K
         nx, ny, nz = nx / 127, ny / 127, nz / 127
+        local du, dv = 0, 0
+        if MD then
+            -- the vertex's sources (3 x u32 group vertex, 2 x u16 weights / 65535) and their offsets, weighted
+            local i0 = U.u32le(s, pp - 1)
+            local i1, i2 = U.u32le(s, pp + 3), U.u32le(s, pp + 7)
+            local w1, w2 = U.u16(s, pp + 11) / 65535, U.u16(s, pp + 13) / 65535
+            pp = pp + 16
+            local acc, hit = { 0, 0, 0, 0, 0, 0, 0, 0 }, false
+            for q = 1, 3 do for _ in next, NOJIT do end
+                local vi, w = i0, 1 - w1 - w2
+                if q == 2 then vi, w = i1, w1 elseif q == 3 then vi, w = i2, w2 end
+                local dd = w ~= 0 and MD[vi]
+                if dd then hit = true; for c = 1, 8 do for _ in next, NOJIT do end acc[c] = acc[c] + w * dd[c] end end
+            end
+            if hit then
+                x, y, z = x + acc[1], y + acc[2], z + acc[3]
+                nx, ny, nz = nx + acc[4], ny + acc[5], nz + acc[6]
+                local l = sqrt(nx * nx + ny * ny + nz * nz)
+                if l > 0 then nx, ny, nz = nx / l, ny / l, nz / l end
+                du, dv = acc[7], acc[8]
+            end
+        end
         local wx, wy, wz = x * r1 + y * r5 + z * r9 + t1, x * r2 + y * r6 + z * r10 + t2, x * r3 + y * r7 + z * r11 + t3
         local mx, my, mz = nx * r1 + ny * r5 + nz * r9, nx * r2 + ny * r6 + nz * r10, nx * r3 + ny * r7 + nz * r11
-        local u, v = (a0 + a1 * 256) / 65535, (b0 + b1 * 256) / 65535
+        local u, v = (a0 + a1 * 256) / 65535 + du, (b0 + b1 * 256) / 65535 + dv
+        if du ~= 0 or dv ~= 0 then u, v = clamp01(u), clamp01(v) end
         verts[i] = { pos = Vector(wx * U_, wy * U_, wz * U_), normal = Vector(mx, my, mz), u = u0 + u * us, v = v0 + v * vs }
         p = p + 13
         if i % 200 == 0 then coroutine.yield() end
@@ -621,7 +667,7 @@ local freeSet                                              -- (below: a set's me
 -- pivot: the hologram standing at Md (the caller moves it); lights: pkt.lightsOn.
 function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
     if self.dead then return false end
-    local sig = signature(list)
+    local sig = signature(list) .. "#" .. (self.geomVer or 0)    -- geomVer: the parts' shapes (Autosculpt) changed
     local set = self.sets[sig]
     if not set and not self.thread then
         local L, M = list, Md

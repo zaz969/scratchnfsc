@@ -286,7 +286,7 @@ local function applyLook(L, preview) for _ in next, NOJIT do end
     local changed, rideChanged = Menu.applyLook(state.body.body, L, CUST)
     if changed then state.body:invalidate(); state.bodyWork = true end
     if rideChanged then state.info = drawInfo(); state.bodyWork = true end
-    if L.slots and state.parts then state.parts:set(L.slots) end         -- the body's parts (applied as their files arrive)
+    if L.slots and state.parts then state.parts:set(L) end               -- parts, rims, decals, Autosculpt (as their files arrive)
     if preview or Menu.samePairs(L.pairs, state.pairs) then return end
     local ok, phys = pcall(NFSC.applyPerformance, state.stockPhys, L.pairs)
     if not ok then say("the game refuses this setup: " .. tostring(phys)); return end
@@ -354,8 +354,11 @@ local function openMenu(load) for _ in next, NOJIT do end
         local S = Menu.sharedOf(dat)
         state.record = Menu.decode(state.recBlob, S.db, state.body.body.cartype)
     end
+    -- the FE's Autosculpt screens read the car's sculpt state: the car's part tables first (nfsc_parts.lua meta)
+    if state.parts and state.parts:meta() == nil then state.menuWanted = true; return end
     local ctx = { dat = dat, body = state.body.body, phys = state.stockPhys, carName = state.car, record = state.record,
         show = function(rec) for _ in next, NOJIT do end applyLook(Menu.lookOf(rec), true) end,
+        sculptState = function() for _ in next, NOJIT do end return state.parts and state.parts:sculptState() end,
         feSounds = soundOK() and state.snd:feMap() or nil, onSound = function(i) for _ in next, NOJIT do end if soundOK() then state.snd:feSound(i) end end }
     local okm, m = pcall(Menu.new, ctx)
     if not okm then say("customize menu stopped: " .. tostring(m)); return end
@@ -782,7 +785,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
             local ok, s = pcall(want, f)
             if ok then return s end
             if not state.partsSaid then say("the car's parts: " .. tostring(s)); state.partsSaid = true end
-            return nil
+            return false
         end)
         loaded = true
         say(state.car .. " loaded")
