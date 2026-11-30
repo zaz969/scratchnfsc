@@ -6,6 +6,8 @@
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_render.lua as nfsc_render.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_draw.lua as nfsc_draw.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_body.lua as nfsc_body.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_sculpt.lua as nfsc_sculpt.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_parts.lua as nfsc_parts.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_fengine.lua as nfsc_fengine.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_hud.lua as nfsc_hud.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_hudcl.lua as nfsc_hudcl.lua
@@ -34,7 +36,7 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 
 local DEFAULTS = {
     CAR = "240sx",                                         -- the car type's export name (web/data/cars.json)
-    BASE = "https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/1/",   -- hosted data (bump the folder with every data change: playbook 5.1)
+    BASE = "https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/data/",   -- hosted data: one folder updated in place (git keeps the history)
     UNITS = 41.99,                                         -- Source units per metre: a scale choice (playbook Phase 3)
     SEATS = 2,
     SEAT_MODEL = "models/nova/airboat_seat.mdl",

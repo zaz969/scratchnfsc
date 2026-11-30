@@ -22,7 +22,7 @@ local M = {}
 -- ------------------------------------------------------------------ binary32 rounding (JS Math.fround)
 -- Round to the nearest binary32, ties to even; subnormals at 2^-149; past FLT_MAX's rounding range -> inf.
 local F32_LIMIT = 3.4028235677973366e38      -- (2 - 2^-24) * 2^127: from here on a double rounds to inf
-local function f32(x) for _ in next, NOJIT do end
+local function f32slow(x) for _ in next, NOJIT do end
     if x == 0 or x ~= x or x == huge or x == -huge then return x end
     local m, e = frexp(x)                     -- x = m * 2^e, 0.5 <= |m| < 1
     local q
@@ -34,6 +34,14 @@ local function f32(x) for _ in next, NOJIT do end
     if e >= -125 then v = ldexp(r, e - 24) else v = ldexp(r, -149) end
     if v >= F32_LIMIT then return huge elseif v <= -F32_LIMIT then return -huge end
     return v
+end
+-- the normal range by Veltkamp's split at 24 bits (x * (2^29 + 1)): the same rounding (nfsc_util.lua U.f32,
+-- tools/test_f32.py), one multiply and two subtracts in place of frexp / ldexp
+local F32_MIN_NORMAL, F32_MAX, SPLIT = 1.1754943508222875e-38, 3.4028234663852886e38, 536870913
+local function f32(x) for _ in next, NOJIT do end
+    local a = x < 0 and -x or x
+    if a >= F32_MIN_NORMAL and a < F32_MAX then local c = x * SPLIT; return c - (c - x) end
+    return f32slow(x)
 end
 local function trunc(x) for _ in next, NOJIT do end if x >= 0 then return floor(x) end return -floor(-x) end
 local function fv(v) for _ in next, NOJIT do end return { f32(v[1]), f32(v[2]), f32(v[3]) } end

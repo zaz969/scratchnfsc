@@ -19,6 +19,7 @@ local CAM = require("nfsc_camera.lua")
 local R = require("nfsc_render.lua")
 local DR = require("nfsc_draw.lua")
 local Body = require("nfsc_body.lua")
+local Parts = require("nfsc_parts.lua")
 local HudCl = require("nfsc_hudcl.lua")
 local Menu = require("nfsc_menucl.lua")
 local CUST = require("nfsc_custom.lua")
@@ -37,7 +38,7 @@ local me = player()
 local state = {
     car = nil, origin = nil, driver = nil, seats = {}, data = nil, dat = nil, phys = nil,
     sim = nil, timer = nil, proxy = nil, rend = nil, info = nil, body = nil, pivot = nil, cam = nil,
-    snaps = {}, stepCount = 0, simTime = 0, failed = {}, fetching = {}, arrived = {},
+    snaps = {}, stepCount = 0, simTime = 0, failed = {}, fetching = {}, arrived = {}, jobs = {},
 }
 
 local function say(msg) for _ in next, NOJIT do end print("NFSC: " .. msg) end
@@ -106,15 +107,19 @@ local function fetch(key, url, done) for _ in next, NOJIT do end
     end)
     if not ok then state.fetching[key] = nil; state.failed[key] = TRIES end
 end
+local DATA_DIR = (string.match(CONFIG.BASE, "/([^/]+)/$") or "") .. "/"   -- "data/" for .../nfsc/data/
+if DATA_DIR == "/" then DATA_DIR = "" end
 local function want(file_) for _ in next, NOJIT do end
     local got = state.arrived[file_]
     if got then return got end
     if me == owner() then
-        local s = file.read("nfsc/" .. file_)
+        -- data/sf_filedata/nfsc/<BASE's folder>/<file> (tools/sf_build.py --data), so a code version reads its own data;
+        -- an unversioned copy in nfsc/ still works (this code reads every older layout)
+        local s = file.read("nfsc/" .. DATA_DIR .. file_) or file.read("nfsc/" .. file_)
         if s then state.arrived[file_] = s; return s end
     end
     fetch(file_, CONFIG.BASE .. file_, function(b) for _ in next, NOJIT do end state.arrived[file_] = b end)
-    if (state.failed[file_] or 0) >= TRIES then error(file_ .. " didn't load (put it in data/sf_filedata/nfsc/ or check CONFIG.BASE)") end
+    if (state.failed[file_] or 0) >= TRIES then error(file_ .. " didn't load (put it in data/sf_filedata/nfsc/" .. DATA_DIR .. " or check CONFIG.BASE)") end
     return nil
 end
 
@@ -239,6 +244,7 @@ local function makeCar() for _ in next, NOJIT do end
     state.timer = NFSC.FrameTimer.new(data.exe.consts)
     state.proxy = NFSC.Car.new(data, { ground = ground })
     state.rend = R.CarRender.new(data, state.proxy)
+    state.rend.lite = true                                   -- watchers / passengers: place and wheels only
     state.info = DR.CarDrawInfo.new(state.body.body, data, { game = 6, allZones = CONFIG.ALL_WHEELS, fixedLod = true })
     state.pivot = holograms.create(worldOf({ 0, 0, 0 }), Angle(), "models/hunter/blocks/cube025x025x025.mdl")
     state.pivot:setNoDraw(true)
@@ -280,6 +286,7 @@ local function applyLook(L, preview) for _ in next, NOJIT do end
     local changed, rideChanged = Menu.applyLook(state.body.body, L, CUST)
     if changed then state.body:invalidate() end
     if rideChanged then state.info = drawInfo() end
+    if L.slots and state.parts then state.parts:set(L.slots) end         -- the body's parts (applied as their files arrive)
     if preview or Menu.samePairs(L.pairs, state.pairs) then return end
     local ok, phys = pcall(NFSC.applyPerformance, state.stockPhys, L.pairs)
     if not ok then say("the game refuses this setup: " .. tostring(phys)); return end
@@ -287,9 +294,12 @@ local function applyLook(L, preview) for _ in next, NOJIT do end
     state.phys = phys
     state.proxy = NFSC.Car.new(phys, { ground = ground })
     state.rend = R.CarRender.new(phys, state.proxy)
+    state.rend.lite = true
     state.info = drawInfo()
     state.rcam, state.rsim, state.sim = nil, nil, nil
 end
+-- CHIP DEVIATION (cost): closing the menu applies its record over the next frames, one part a frame (the look, the
+-- performance rebuild, the record sent), instead of all in the frame the key was pressed
 local function closeMenu() for _ in next, NOJIT do end
     local m = state.menu
     if not m then return end
@@ -299,20 +309,47 @@ local function closeMenu() for _ in next, NOJIT do end
     if not rec then return end
     state.record = rec
     local L = Menu.lookOf(rec)
-    applyLook(L, false)
-    -- everyone else: the look at once, the whole record kept for when they open the menu
-    local blob = Menu.encode(rec)
-    net.start("nfsc_rec")
-    net.writeData(Menu.encodeLook(L), Menu.LOOK_BYTES)
-    net.writeUInt(#blob, 16)
-    net.writeData(blob, #blob)
-    net.send()
+    local q = state.jobs
+    q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, true) end
+    q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, false) end
+    q[#q + 1] = function() for _ in next, NOJIT do end
+        -- everyone else: the look at once, the whole record kept for when they open the menu
+        local blob = Menu.encode(rec)
+        net.start("nfsc_rec")
+        net.writeData(Menu.encodeLook(L), Menu.LOOK_BYTES)
+        net.writeUInt(#blob, 16)
+        net.writeData(blob, #blob)
+        net.send()
+    end
 end
-local function openMenu() for _ in next, NOJIT do end
+-- the jobs: one a frame while the CPU allows, at least one every JOB_WAIT s
+local JOB_LOAD, JOB_WAIT = 0.75, 0.5
+local function runJobs(load) for _ in next, NOJIT do end
+    local q = state.jobs
+    if #q == 0 then return end
+    local now = timer.realtime()
+    if load > JOB_LOAD and now - (state.jobAt or 0) < JOB_WAIT then return end
+    state.jobAt = now
+    table.remove(q, 1)()
+end
+-- G: the menu.dat download, then its tables decoded one step a frame (Menu.loader), then the menu
+local LOAD_STEP_LOAD = 0.8
+local function openMenu(load) for _ in next, NOJIT do end
     local ok, dat = pcall(want, "menu.dat")
     if not ok then say(tostring(dat)); state.menuWanted = false; return end
-    if not dat then state.menuWanted = true; say("loading the customize menu"); return end
-    state.menuWanted = false
+    if not dat then
+        if not state.menuSaid then say("loading the customize menu"); state.menuSaid = true end
+        state.menuWanted = true; return
+    end
+    state.menuLoader = state.menuLoader or Menu.loader(dat)
+    local now = timer.realtime()
+    if (load or 0) > LOAD_STEP_LOAD and now - (state.loadStepAt or 0) < JOB_WAIT then state.menuWanted = true; return end
+    state.loadStepAt = now
+    local okl, ready = pcall(state.menuLoader.step)
+    if not okl then say("customize menu stopped: " .. tostring(ready)); state.menuWanted, state.menuLoader = false, nil; return end
+    if not ready then state.menuWanted = true; return end
+    state.menuWanted, state.menuLoader, state.menuSaid = false, nil, false
+    if #state.jobs > 0 then while #state.jobs > 0 do for _ in next, NOJIT do end table.remove(state.jobs, 1)() end end   -- the last closing first
     if not state.record and state.recBlob then
         local S = Menu.sharedOf(dat)
         state.record = Menu.decode(state.recBlob, S.db, state.body.body.cartype)
@@ -325,10 +362,10 @@ local function openMenu() for _ in next, NOJIT do end
     state.menuCtx = ctx
     state.menu = m
 end
-local function menuFrame() for _ in next, NOJIT do end
+local function menuFrame(load) for _ in next, NOJIT do end
     local m = state.menu
     if not m then return end
-    local ok, err = pcall(m.frame, m, timer.frametime())
+    local ok, err = pcall(m.frame, m, timer.frametime(), load)
     if not ok then say("customize menu stopped: " .. tostring(err)); closeMenu(); return end
     if m.exitRequested then closeMenu() end
 end
@@ -511,6 +548,7 @@ end
 
 local REST_V, REST_T = 0.05, 3            -- nobody drives: the physics stops after REST_T s under REST_V m/s (net quiet)
 local TICK = 1 / 60                       -- the render tick: the car draw, render state and HUD run at most this often
+local WATCH_TICK = 1 / 30                 -- a watcher's render tick (not riding): the car's place and wheels
 
 -- ------------------------------------------------------------------ CPU (playbook 5.9, rule 7, Phase 14)
 -- The limit scaled so a 150 ms GC frame still fits (5.9); above LOAD_STOP a frame does nothing but the controller's
@@ -595,12 +633,18 @@ local function renderTick(c, rend, cam, dt) for _ in next, NOJIT do end
     if riding() and not state.menu then
         if not state.hud then
             local hd = want("hud.dat")
-            if hd then state.hud = HudCl.new(hd, c, state.car) end
+            if hd then
+                state.hudLoader = state.hudLoader or HudCl.loader(hd, c, state.car)
+                state.hud = state.hudLoader.step()
+                if state.hud then state.hudLoader = nil end
+            end
         end
         state.hudN = (state.hudN or 0) + 1
         local lv = state.level or 0
         state.hudDt = (state.hudDt or 0) + dt
-        if state.hud and lv < 4 and state.hudN % (lv + 1) == 0 then state.hud:frame(c, state.hudDt); state.hudDt = 0 end
+        -- a passenger's HUD (the proxy's gauges) at half the driver's rate (chip cost)
+        local every = (lv + 1) * (driving() and 1 or 2)
+        if state.hud and lv < 4 and state.hudN % every == 0 then state.hud:frame(c, state.hudDt); state.hudDt = 0 end
     end
 end
 
@@ -673,7 +717,8 @@ local function frame() for _ in next, NOJIT do end
         if dm > BUILD_FAR and not riding() then state.far = true; state.body:hide(); return end
         if state.far and dm > BUILD_NEAR and not riding() then return end
         state.far = false
-        local interval = TICK * ((state.level or 0) + 1)
+        -- watchers off the car tick at WATCH_TICK (the pose is blended every frame); riders at TICK
+        local interval = (riding() and TICK or WATCH_TICK) * ((state.level or 0) + 1)
         state.wacc = (state.wacc or interval) + dt
         if state.wacc >= interval then
             local tdt = math.min(state.wacc, 4 * interval)
@@ -724,19 +769,35 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         state.body = Body.new(dat, { units = UNITS, name = state.car })
         state.arrived = {}
         makeCar()
+        state.parts = Parts.new(state.body, state.car, function(f) for _ in next, NOJIT do end
+            local ok, s = pcall(want, f)
+            if ok then return s end
+            if not state.partsSaid then say("the car's parts: " .. tostring(s)); state.partsSaid = true end
+            return nil
+        end)
         loaded = true
         say(state.car .. " loaded")
         if state.pendingLook then applyLook(state.pendingLook, false); state.pendingLook = nil end
     end
+    local load = cpuLoad()
     if state.menu and not driving() then closeMenu() end
-    if state.menuWanted then openMenu() end
+    if state.menuWanted then if driving() then openMenu(load) else state.menuWanted, state.menuLoader = false, nil end end
+    runJobs(load)
+    -- the body's parts once their files are here (a new draw info: nfsc_draw.lua reads the part list)
+    -- (paced as the jobs: at least every JOB_WAIT s under load)
+    if state.parts and state.parts.pending and (load < JOB_LOAD or timer.realtime() - (state.partsAt or 0) >= JOB_WAIT) then
+        state.partsAt = timer.realtime()
+        local ok, changed = pcall(state.parts.frame, state.parts)
+        if not ok then say("the car's parts failed: " .. tostring(changed)); state.parts.pending = false
+        elseif changed then state.info = drawInfo() end
+    end
     -- 5.9 frame gate: past LOAD_STOP nothing runs but the controller's physics (a frame without it would freeze the car
     -- for everyone)
     state.level = loadLevel()
-    if cpuLoad() > LOAD_STOP and not controlling() then return end
+    if load > LOAD_STOP and not controlling() then return end
     local ok, err = xpcall(frame, debug.traceback)
     if not ok then hook.remove("think", "nfsc_cl"); error(err) end
-    menuFrame()
+    menuFrame(load)
     -- the channels between render ticks (one-shots ending, the menu's sounds)
     if not state.sndTicked and soundOK() then state.snd:mix(nil) end
     state.sndTicked = false
@@ -760,7 +821,9 @@ end)
 -- G: the customize menu (the driver's; the game's own key for it is the garage, here a key while seated)
 hook.add("inputPressed", "nfsc_menu", function(k) for _ in next, NOJIT do end
     if k ~= KEY.G or not loaded then return end
-    if state.menu then closeMenu() elseif driving() then openMenu() end
+    if state.menu then closeMenu()
+    elseif state.menuWanted then state.menuWanted, state.menuLoader = false, nil
+    elseif driving() then state.menuWanted = true end            -- think opens it (the loader's steps run there)
 end)
 net.receive("nfsc_rec", function() for _ in next, NOJIT do end
     local look = net.readData(Menu.LOOK_BYTES)
