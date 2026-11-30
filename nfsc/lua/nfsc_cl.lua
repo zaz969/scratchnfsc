@@ -329,12 +329,17 @@ local function fxAttach() for _ in next, NOJIT do end
         end
     end
 end
+-- Starfall's errors are tables (SFError: message, traceback)
+local function errText(e) for _ in next, NOJIT do end
+    if type(e) == "table" then return tostring(e.message or e[1]) .. (e.traceback and ("\n" .. tostring(e.traceback)) or "") end
+    return tostring(e)
+end
 -- 0x75B210 before the conns (0x75B2E0); a failure turns the effects off (they are not worth the chip)
 local function fxUpdate(rd, dt) for _ in next, NOJIT do end
     local F = state.fx
     if F.off or not F.P or rd.particles ~= F.P then return end
     local ok, err = pcall(F.P.update, F.P, dt)
-    if not ok then F.off = true; rd.particles = nil; say("particle effects stopped: " .. tostring(err)) end
+    if not ok then F.off = true; rd.particles = nil; say("particle effects stopped (update): " .. errText(err)) end
     if NFSC_MOCK and ok then state.fxMax = math.max(state.fxMax or 0, F.P:count()) end
 end
 local function soundTick(c, rend, cam, dt) for _ in next, NOJIT do end
@@ -1125,7 +1130,7 @@ hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d
         local trail = state.menu and "fx_trail3.png" or "fx_trail.png"           -- game state 3 in the menu, else 6
         local mats = { sprite = F.mats["fx.png"], trail = F.mats[trail], trailBlend = F.blend[trail] }
         local ok, n = pcall(F.P.draw, F.P, vw, mats, function(x, y, z) for _ in next, NOJIT do end return worldOf({ x, y, z }) end)
-        if ok then state.fxQuads = n else render.overrideBlend(false); F.off = true; say("particle effects stopped: " .. tostring(n)) end
+        if ok then state.fxQuads = n else render.overrideBlend(false); F.off = true; say("particle effects stopped (draw): " .. errText(n)) end
     end
 end)
 hook.add("calcview", "nfsc_camera", function() for _ in next, NOJIT do end
