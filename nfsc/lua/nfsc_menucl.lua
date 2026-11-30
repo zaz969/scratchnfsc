@@ -222,6 +222,11 @@ function M.new(ctx) for _ in next, NOJIT do end
         return nil
     end
     E.padSource = function() for _ in next, NOJIT do end return self.mask end
+    -- the mouse (index.html feMouse: the game's mouse object 0xB1F634): the cursor on the 640 x 480 FE screen, the
+    -- buttons held (or clicked) since the last FE frame, the wheel turned since then (120 a notch, + = away)
+    self.ms = { x = 320, y = 240, left = false, right = false, wheel = 0 }
+    self.wheelAcc, self.btn = 0, 0
+    E.mouseSource = function() for _ in next, NOJIT do end return self.ms end
     self.E = E
     local body = ctx.body
     if not ctx.record then ctx.record = M.recordOf(S.db, body, ctx.presetLayers) end
@@ -273,7 +278,20 @@ function M:readKeys() for _ in next, NOJIT do end
         end
     end
     self.held = bor(self.held or 0, m)
+    -- CHIP: input.enableCursor (gui.EnableScreenClicker) needs the HUD connected; tried again each second until it takes
+    if not self.cursorOn and timer.realtime() - (self.cursorTry or -1) >= 1 then
+        self.cursorTry = timer.realtime()
+        self.cursorOn = pcall(input.enableCursor, true)
+    end
+    if self.cursorOn then
+        local cx, cy = input.getCursorPos()
+        local w, h = self.scrW or 1920, self.scrH or 1080
+        self.cx, self.cy = math.floor(cx * 640 / w), math.floor(cy * 480 / h)
+        self.btn = bor(self.btn, input.isMouseDown(MOUSE.LEFT) and 1 or 0, input.isMouseDown(MOUSE.RIGHT) and 2 or 0)
+    end
 end
+-- the mouseWheeled hook (GMod: +1 a notch away from the user)
+function M:wheel(d) for _ in next, NOJIT do end self.wheelAcc = self.wheelAcc + d * 120 end
 
 -- CHIP DEVIATION (cost): the FE frame runs at most FE_RATE times a second, fewer as the chip's CPU load rises (the FE
 -- clock gets the time that passed, at most FE_MAX_DT); the keys held in between count as held; the camera is blended
@@ -298,6 +316,11 @@ function M:frame(dt, load) for _ in next, NOJIT do end
         self.mask = u32(self.held)
         self.held = 0
         if self.mask ~= 0 then self.touched = true end   -- keys used: the record may have changed (nfsc_cl.lua saves it)
+        local ms = self.ms
+        ms.x, ms.y = self.cx or ms.x, self.cy or ms.y
+        ms.left, ms.right, ms.wheel = band(self.btn, 1) ~= 0, band(self.btn, 2) ~= 0, self.wheelAcc
+        if self.btn ~= 0 or self.wheelAcc ~= 0 then self.touched = true end
+        self.btn, self.wheelAcc = 0, 0
         self.host:frame(fdt)
         self.draw.polys = self.E:render()
         self.draw:layout()
@@ -316,7 +339,7 @@ end
 -- about PREFETCH_BYTES of the packages decoded ahead of the screens that open them
 function M:prefetch() for _ in next, NOJIT do end if self.S.prefetch then self.S.prefetch(PREFETCH_BYTES) end end
 function M:offscreen() for _ in next, NOJIT do end self.draw:offscreen() end
-function M:drawHud() for _ in next, NOJIT do end self.draw:draw() end
+function M:drawHud() for _ in next, NOJIT do end self.scrW, self.scrH = render.getResolution(); self.draw:draw() end
 -- the preview still waiting (the client applies it with the record when the menu closes)
 function M:pendingPreview() for _ in next, NOJIT do end return self.showRec end
 
@@ -361,6 +384,7 @@ end
 
 function M:destroy() for _ in next, NOJIT do end
     if self.draw then self.draw:destroy() end
+    if self.cursorOn then pcall(input.enableCursor, false); self.cursorOn = false end
     self.open = false
 end
 

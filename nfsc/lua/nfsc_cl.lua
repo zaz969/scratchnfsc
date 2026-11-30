@@ -1070,6 +1070,7 @@ local function ownerName() for _ in next, NOJIT do end
     for _, p in ipairs(find.allPlayers()) do for _ in next, NOJIT do end if p:isValid() and p:getSteamID() == state.takerId then return p:getName() end end
     return "a player who left"
 end
+hook.add("mouseWheeled", "nfsc_menu", function(d) for _ in next, NOJIT do end if state.menu then state.menu:wheel(d) end end)
 hook.add("inputPressed", "nfsc_menu", function(k) for _ in next, NOJIT do end
     if not loaded then return end
     if state.prompt then
