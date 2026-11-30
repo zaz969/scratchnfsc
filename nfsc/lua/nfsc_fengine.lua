@@ -544,7 +544,9 @@ end
 function Engine:openPackage(name, priority, mask, p4) for _ in next, NOJIT do end
     local j = self.data.packages[name]
     if not j then error("FEng package not loaded: " .. tostring(name)) end
-    local pkg = Package.new(self, U.deepCopy(j))           -- each open is its own copy (keys are rebased)
+    -- each open is its own copy (keys are rebased); the chip may hand over one it copied ahead (spareCopy)
+    local c = self.spareCopy and self.spareCopy(name, j)
+    local pkg = Package.new(self, c or U.deepCopy(j))
     if self.onPackageLoaded then self.onPackageLoaded(pkg) end
     pkg.mask = u32(mask or 0)
     pkg.priority = band(priority or 0, 0xFF)
@@ -1129,6 +1131,16 @@ Renderer.__index = Renderer
 M.Renderer = Renderer
 function Renderer.new(E) for _ in next, NOJIT do end return setmetatable({ E = E, slots = {}, zLast = 0 }, Renderer) end
 function Renderer:tex(h) for _ in next, NOJIT do end
+    -- (kept per hash: callers only read the entry)
+    local C = self.texCache
+    if not C then C = {}; self.texCache = C end
+    local hit = C[h]
+    if hit then return hit end
+    hit = self:texEntry(h)
+    C[h] = hit
+    return hit
+end
+function Renderer:texEntry(h) for _ in next, NOJIT do end
     local T = self.E.data.tex
     local k = string.format("%08x", u32(h))
     local t = U.key(T.textures, k)
@@ -1138,6 +1150,8 @@ function Renderer:tex(h) for _ in next, NOJIT do end
     for kk, v in pairs(U.key(T.textures, T.defaultalpha)) do for _ in next, NOJIT do end o[kk] = v end
     return o
 end
+local INF = math.huge
+local function plainT(v) for _ in next, NOJIT do end return v == v and v ~= INF and v ~= -INF and (v ~= 0 or 1 / v > 0) end
 -- 0x584BF0(data, slot, scale) -> {M, c}
 function Renderer:objMatrix(o, slot, scale) for _ in next, NOJIT do end
     local piv = { gF(o, 0x10), gF(o, 0x14), gF(o, 0x18) }
@@ -1147,8 +1161,12 @@ function Renderer:objMatrix(o, slot, scale) for _ in next, NOJIT do end
     local q = { gF(o, 0x28), gF(o, 0x2C), gF(o, 0x30), gF(o, 0x34) }
     local hasRot = q[1] ~= 0 or q[2] ~= 0 or q[3] ~= 0 or gU(o, 0x34) ~= 0x3F800000 or q[1] ~= q[1] or q[2] ~= q[2] or q[3] ~= q[3]
     local function T(x, y, z) for _ in next, NOJIT do end local m = ident(); m[13] = x; m[14] = y; m[15] = z; return m end
-    local Mx = ident()
-    Mx = mul(T(gF(o, 0x1C), gF(o, 0x20), gF(o, 0x24)), Mx)
+    -- T(x, y, z) x identity: the translation itself when x, y, z are finite and not -0 (then every f32 sum is exact);
+    -- otherwise the product (a NaN / inf spreads through the 0 * v terms, -0 + 0 is +0)
+    local tx, ty, tz = gF(o, 0x1C), gF(o, 0x20), gF(o, 0x24)
+    local Mx
+    if plainT(tx) and plainT(ty) and plainT(tz) then Mx = ident(); Mx[13] = tx; Mx[14] = ty; Mx[15] = tz
+    else Mx = mul(T(tx, ty, tz), ident()) end
     if hasPiv then Mx = mul(T(piv[1], piv[2], piv[3]), Mx) end
     if hasRot then Mx = mul(quatMatRender(q), Mx) end
     if hasPiv then Mx = mul(T(f32(-piv[1]), f32(-piv[2]), f32(-piv[3])), Mx) end
@@ -1349,7 +1367,16 @@ function Renderer:remap(c) for _ in next, NOJIT do end                          
     return c
 end
 function Renderer:advance(f, c, prev, fl) for _ in next, NOJIT do end                 -- 0x586070(c, prev, flags)
+    -- (kept per font: a function of c, prev's low 16 bits and flag 0x20 only)
     c = band(c, 0xFFFF)
+    local key = (c * 65536 + band(prev, 0xFFFF)) * 2 + (band(fl, 0x20) ~= 0 and 1 or 0)
+    local A = f._advMemo
+    if not A then A = {}; f._advMemo = A end
+    local v = A[key]
+    if v == nil then v = self:advanceOf(f, c, prev, fl); A[key] = v end
+    return v
+end
+function Renderer:advanceOf(f, c, prev, fl) for _ in next, NOJIT do end
     if (band(fl, 0x20) == 0 and (c == 10 or c == 0x5E)) or c == 0xD then return 0 end
     c = self:remap(c)
     local g = self:glyph(f, c)
@@ -1430,6 +1457,8 @@ function Renderer:string(o) for _ in next, NOJIT do end
     local T = ident(); T[13] = 320; T[14] = 240
     local Mx = mul(r.M, T)
     local t = self:text(o)
+    -- (E.cull: first with a width no text can pass, #t x the font's widest advance, which skips the measuring)
+    if self.E.cull and self:textOff(f, t, o, Mx, #t * self:maxAdvance(f)) then return {} end
     local sw = u32(o.max_width or 0)
     local maxw = f32(sw)
     if maxw == 0 then maxw = 3.4028234663852886e38 end
@@ -1437,9 +1466,54 @@ function Renderer:string(o) for _ in next, NOJIT do end
     if sw ~= 0 and maxw < w and band(o.justification or 0, 0x10) == 0 then
         local S = ident(); S[1] = f32(maxw / w); Mx = mul(S, Mx)   -- 0x46EFB0(M, M, S) = S*M
     end
+    if self.E.cull and self:textOff(f, t, o, Mx, w) then return {} end
     return self:textPolys(f, t, o, Mx, r.c)
 end
 local function sliceFrom(t, i) for _ in next, NOJIT do end local o = {}; for k = i + 1, #t do for _ in next, NOJIT do end o[#o + 1] = t[k] end; return o end
+-- CHIP (cost, E.cull: the chip's drawers only; the parity runs keep every poly): a text object whose glyphs all fall
+-- outside the 640 x 480 screen gets no polys (a long list's rows past the visible ones). The test box holds every glyph
+-- textPolys could place: x within the unwrapped width either way of the anchor, y within the line count's height
+-- either way, both widened by the font's largest glyph extent. A moved object (or one under a moved group) is dirty
+-- (+0x2000000) and drawn anew, so a row scrolled into view gets its glyphs.
+function Renderer:maxAdvance(f) for _ in next, NOJIT do end                         -- the widest glyph advance plus the largest kerning
+    if not f._adv then
+        local a, k = 0, 0
+        for _, g in ipairs(f.glyphs) do for _ in next, NOJIT do end if math.abs(g[10]) > a then a = math.abs(g[10]) end end
+        for _, e in ipairs(f.kerning or {}) do for _ in next, NOJIT do end if math.abs(e[2]) > k then k = math.abs(e[2]) end end
+        f._adv = a + k
+    end
+    return f._adv
+end
+function Renderer:textOff(f, t, o, Mx, w) for _ in next, NOJIT do end
+    if not f._ext then
+        local ex, ey = 0, 0
+        for _, g in ipairs(f.glyphs) do for _ in next, NOJIT do end
+            local a = math.abs(g[6]) + math.max(g[2], 4)
+            local b = math.abs(g[7] + f.adjust[1]) + g[3]
+            if a > ex then ex = a end
+            if b > ey then ey = b end
+        end
+        f._ext = { ex, ey }
+    end
+    local lines = 1
+    local wrap = band(rshift(u32(o.justification or 0), 4), 1) ~= 0 and u32(o.max_width or 0) ~= 0
+    for i = 1, #t do for _ in next, NOJIT do end
+        local c = t[i]
+        if c == 0 then break end
+        if c == 10 or c == 0x5E or (wrap and c == 0x20) then lines = lines + 1 end
+    end
+    local lead = math.abs(trunc(f32(tobit(o.leading or 0) * f.adjust[2])))
+    local X, Y = w + f._ext[1], lines * (f.lineF + lead) + f._ext[2]
+    local left, right, up, down = true, true, true, true
+    for _, c in ipairs({ { -X, -Y }, { X, -Y }, { X, Y }, { -X, Y } }) do for _ in next, NOJIT do end
+        local p = xform(Mx, { c[1], c[2], 1 })
+        if p[1] > 0 then left = false end
+        if p[1] < 640 then right = false end
+        if p[2] > 0 then up = false end
+        if p[2] < 480 then down = false end
+    end
+    return left or right or up or down
+end
 -- 0x599CC0(colour, text, obj, M, ro)
 function Renderer:textPolys(f, t, o, Mx, c) for _ in next, NOJIT do end
     local just, maxw, fl = u32(o.justification or 0), u32(o.max_width or 0), u32(o.flags)

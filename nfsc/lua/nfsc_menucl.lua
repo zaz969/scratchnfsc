@@ -35,6 +35,9 @@ local DIK = { [200] = { KEY.UP }, [208] = { KEY.DOWN }, [203] = { KEY.LEFT }, [2
 -- sharedOf runs whatever is left at once.
 local shared, building = nil, nil
 local PIECE_BYTES = 128 * 1024                            -- fe_parts JSON decoded per loader step (menu.dat 2)
+local EARLY_PACKAGES = { "FeCustomizeMain.fng", "FeCustomizeParts.fng" }
+local SPARE_PACKAGES = { "FeCustomizeParts.fng" }         -- copied ahead of their opens (S.spareStep)
+local SPARE_SLICE = 100                                   -- objects copied per step
 local function blob(dat, base, b) for _ in next, NOJIT do end return string.sub(dat, base + b.at + 1, base + b.at + b.size) end
 local function build(dat) for _ in next, NOJIT do end
     local n = tonumber(string.sub(dat, 1, 8))
@@ -121,6 +124,44 @@ local function build(dat) for _ in next, NOJIT do end
         end
         return false
     end
+    -- the packages the menu opens first, decoded here a piece a step (the loader runs before the menu opens): the main
+    -- menu (open at once) and the parts package (CAR SELECT, the first option, and every part list: 684 KB, a spike of
+    -- its own when decoded whole in the frame a list opens)
+    for _, name in ipairs(EARLY_PACKAGES) do for _ in next, NOJIT do end
+        while rawget(S.packages, name) == nil do for _ in next, NOJIT do end
+            local j, done = advance(name, 1)                 -- (one piece a step)
+            if done then if j then rawset(S.packages, name, j) end; break end
+            coroutine.yield()
+        end
+        coroutine.yield()
+    end
+    -- the spare copies (the engine copies a package at every open: 684 KB of tables for the parts package, opened by
+    -- every list): copied ahead a slice of objects a step, here and in the menu's quiet frames (M:frame)
+    S.spares, S.spareJobs = {}, {}
+    function S.spareStep() for _ in next, NOJIT do end                                 -- one slice of the next missing copy; false when none
+        for _, name in ipairs(SPARE_PACKAGES) do for _ in next, NOJIT do end
+            local j = rawget(S.packages, name)
+            if j and not S.spares[name] then
+                local J = S.spareJobs[name]
+                if not J then
+                    local top = {}
+                    for k, v in pairs(j) do for _ in next, NOJIT do end if k ~= "objects" then top[k] = U.deepCopy(v) end end
+                    top.objects = {}
+                    J = { out = top, i = 1, src = j }
+                    S.spareJobs[name] = J
+                    return true
+                end
+                local O, n = J.src.objects, #J.src.objects
+                local last = math.min(n, J.i + SPARE_SLICE - 1)
+                for i = J.i, last do for _ in next, NOJIT do end J.out.objects[i] = U.deepCopy(O[i]) end
+                J.i = last + 1
+                if J.i > n then S.spares[name] = J.out; S.spareJobs[name] = nil end
+                return true
+            end
+        end
+        return false
+    end
+    for _ = 1, 10000 do for _ in next, NOJIT do end if not S.spareStep() then break end; coroutine.yield() end
     S.ec = SC.ExtCustom.new(S.ecData, S.db)
     shared = S
 end
@@ -174,6 +215,12 @@ function M.new(ctx) for _ in next, NOJIT do end
         languageSlots = { "Global", "Frontend" } }
     local E = FE.Engine.new(data)
     E.input = 1
+    E.cull = true                                          -- off-screen text gets no glyphs (nfsc_fengine.lua textOff)
+    E.spareCopy = function(name, j) for _ in next, NOJIT do end                        -- a copy made ahead (S.spareStep), used once
+        local c = S.spares and S.spares[name]
+        if c and S.packages[name] == j then S.spares[name] = nil; return c end
+        return nil
+    end
     E.padSource = function() for _ in next, NOJIT do end return self.mask end
     self.E = E
     local body = ctx.body
@@ -262,7 +309,7 @@ function M:frame(dt, load) for _ in next, NOJIT do end
         if self.ctx.show then self.ctx.show(rec, edit) end
     elseif load < PREFETCH_LOAD and now - (self.prefetchAt or 0) >= PREFETCH_EVERY then
         self.prefetchAt = now
-        self:prefetch()
+        if not (self.S.spareStep and self.S.spareStep()) then self:prefetch() end
     end
 end
 -- about PREFETCH_BYTES of the packages decoded ahead of the screens that open them

@@ -42,6 +42,7 @@ function H.new(dat, car, tag, yielding) for _ in next, NOJIT do end
     self.data = { index = hd.index, packages = hd.packages, fonts = hd.fonts, strings = hd.strings, tex = hd.tex,
         languageSlots = { "Global", "InGame" } }
     self.eng = FE.Engine.new(self.data)
+    self.eng.cull = true                                   -- off-screen text gets no glyphs (nfsc_fengine.lua textOff)
     self.pkg = self.eng:openPackage("HUD_SingleRace.fng", 0)
     self.hud = HUD.Hud.new(self.pkg, self.data.strings, { car = car })
     self.car = car
@@ -97,6 +98,26 @@ end
 -- (nfsc_menucl.lua) shares this and the draw with its own poly list.
 -- The engine keeps an object's polys (o.ro) until the object changes, so a list of the same poly tables as the last
 -- one is the same picture: nothing is laid out, composited or rebuilt for it (chip cost; the draw is unchanged).
+-- CHIP (cost): a poly wholly outside the 640 x 480 FE screen (stretched over the whole screen) draws nothing, so the
+-- drawer leaves it out (a long list's rows past the visible ones: the car list had ~1500 such glyphs). Kept on the
+-- poly: the engine keeps an unchanged poly's object and makes a new one when it changes.
+local function offScreen(p) for _ in next, NOJIT do end
+    local o = p._off
+    if o ~= nil then return o end
+    local V = p.verts
+    local v = V[1]
+    local x0, y0, x1, y1 = v.x, v.y, v.x, v.y
+    for i = 2, #V do for _ in next, NOJIT do end
+        v = V[i]
+        local x, y = v.x, v.y
+        if x < x0 then x0 = x elseif x > x1 then x1 = x end
+        if y < y0 then y0 = y elseif y > y1 then y1 = y end
+    end
+    o = x1 <= 0 or y1 <= 0 or x0 >= 640 or y0 >= 480
+    p._off = o
+    return o
+end
+
 function H:layout() for _ in next, NOJIT do end
     local P, last = self.polys, self.lastPolys
     if last and not self.pending and #last == #P then
@@ -108,16 +129,18 @@ function H:layout() for _ in next, NOJIT do end
     self.writes = 0
     local pending = false
     for _, p in ipairs(P) do for _ in next, NOJIT do end
-        local m = self:material(p.tex, true)
-        if m == nil then pending = true end
-        if p.mask and self:material(p.mask, true) == nil then pending = true end
+        if not offScreen(p) then
+            local m = self:material(p.tex, true)
+            if m == nil then pending = true end
+            if p.mask and self:material(p.mask, true) == nil then pending = true end
+        end
     end
     self.pending = pending
     -- the masked polys' places in the render target (shelves by their 640 x 480 bounding boxes)
     local x, y, row = 0, 0, 0
     for _, p in ipairs(P) do for _ in next, NOJIT do end
         p.rt = nil
-        if p.mask then
+        if p.mask and not p._off then
             local x0, y0, x1, y1 = 1e9, 1e9, -1e9, -1e9
             for _, v in ipairs(p.verts) do for _ in next, NOJIT do end x0 = min(x0, v.x); y0 = min(y0, v.y); x1 = max(x1, v.x); y1 = max(y1, v.y) end
             local w, h = floor(x1) - floor(x0) + 2, floor(y1) - floor(y0) + 2
@@ -208,7 +231,7 @@ function H:buildBatch(W, Hh) for _ in next, NOJIT do end
     local sx, sy = W / 640, Hh / 480
     local B = { W = W, H = Hh }
     for _, p in ipairs(self.polys) do for _ in next, NOJIT do end
-        local m = self.mats[key(p.tex)]
+        local m = not p._off and self.mats[key(p.tex)]
         if m then
             if p.mask then
                 if p.rt and p.composed then

@@ -38,11 +38,19 @@ S.ONE, S.HALF, S.ZERO, S.ONE5, S.TICK, S.THREE = 1.0, 0.5, 0.0, 1.5, 0.000250000
 local HALF = S.HALF
 
 -- ------------------------------------------------------------------ FEng object helpers (game wrappers)
+-- (the first object of that hash in the package's list, as the game's walk finds it; looked up in an index of the first
+-- object per hash, made again whenever the list's length changes: objects are only ever added, ExtendedCustomization's
+-- clones, each named before it goes in)
 local function findObj(pkg, h) for _ in next, NOJIT do end                             -- 0x5983F0 + 0x5F3760
     if not pkg then return nil end
-    h = u32(h)
-    for _, o in ipairs(pkg.objects) do for _ in next, NOJIT do end if u32(o.hash) == h then return o end end
-    return nil
+    local O = pkg.objects
+    local I = pkg._byHash
+    if not I or pkg._byHashN ~= #O then
+        I = {}
+        for _, o in ipairs(O) do for _ in next, NOJIT do end local k = u32(o.hash); if I[k] == nil then I[k] = o end end
+        pkg._byHash, pkg._byHashN = I, #O
+    end
+    return I[u32(h)]
 end
 -- 0x5EC760(id) + 0x5F3610(script, 0) + time 0
 local function playScript(o, id) for _ in next, NOJIT do end
@@ -64,11 +72,23 @@ local function jy(j, h) for _ in next, NOJIT do end if band(j, 4) ~= 0 then retu
 local function sliceFrom(t, i) for _ in next, NOJIT do end local o = {}; for k = i + 1, #t do for _ in next, NOJIT do end o[#o + 1] = t[k] end; return o end   -- the JS's t.slice(i)
 S.sliceFrom = sliceFrom
 -- 0x586240: the widest suffix width (0x586150 with flags 0); a suffix after '\n' or '^' is skipped
+-- R:width(f, sliceFrom(t, s), 0, 0, 0) without the slice: the suffix t[s + 1 ..] (no wrap: flags and max width 0)
+local function widthFrom(R, f, t, s) for _ in next, NOJIT do end
+    local w, n, i = 0, #t, s
+    while i < n do for _ in next, NOJIT do end
+        local c = t[i + 1]
+        if c == 0 or c == 10 then return w end
+        if c == 0x5E then break end
+        w = f32(R:advance(f, c, i == s and 0 or t[i], 0) + w)
+        i = i + 1
+    end
+    return w
+end
 local function maxLineWidth(R, f, t) for _ in next, NOJIT do end
-    local m = R:width(f, t, 0, 0, 0)
+    local m = widthFrom(R, f, t, 0)
     for i = 1, #t - 1 do for _ in next, NOJIT do end
         local prev = t[i]
-        if prev ~= 10 and prev ~= 0x5E then local w = R:width(f, sliceFrom(t, i), 0, 0, 0); if m < w then m = w end end
+        if prev ~= 10 and prev ~= 0x5E then local w = widthFrom(R, f, t, i); if m < w then m = w end end
     end
     return m
 end
