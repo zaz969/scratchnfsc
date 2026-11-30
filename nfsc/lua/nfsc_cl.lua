@@ -230,6 +230,16 @@ net.receive("nfsc_driver", function() for _ in next, NOJIT do end
     state.controller = net.readBool() and net.readEntity() or nil
     state.seats = {}
     for _ = 1, net.readUInt(8) do for _ in next, NOJIT do end local i = net.readUInt(16); state.seats[#state.seats + 1] = i; filterIdx[i] = true end
+    local id = net.readString()
+    state.takerId = id ~= "" and id or nil
+    -- just taken by this client (Take Ownership): think puts its saved setup on (perhaps its saved car first)
+    if state.claiming and state.takerId then
+        state.claiming = nil
+        if state.takerId == me:getSteamID() then
+            state.restoreClaim = true
+            say("this car is yours: your setup saves to your computer and loads on this chip (G to customize)")
+        end
+    end
 end)
 local function riding() for _ in next, NOJIT do end
     local v = me:inVehicle() and me:getVehicle()
@@ -302,6 +312,96 @@ local function applyLook(L, preview) for _ in next, NOJIT do end
     state.info = drawInfo(); state.bodyWork = true
     state.rcam, state.rsim, state.sim = nil, nil, nil
 end
+-- ------------------------------------------------------------------ the owner's saved setups
+-- Whoever takes the car (Take Ownership at their first G; nfsc_sv.lua nfsc_claim) has their setups kept on their own
+-- machine, one file for all cars: data/sf_filedata/nfsc_save.dat where this chip may write files (its owner, or a player
+-- who allowed Write files), else Starfall's temp folder kept for this chip's owner (file.writeTemp: allowed for anyone).
+-- Cost: the menu's record is encoded only after keys were used in it, at most every SAVE_EVERY s while the CPU allows,
+-- and written only when it changed (and at the close). A car of the owner's loading gets its saved setup through the
+-- jobs (one step a frame, as a menu close), so a setup with every part chosen costs what closing the menu on it costs.
+-- File: "NFSCSV1", u8 n + the last car, u8 count, per car: u8 n + name, u16 n + look (Menu.encodeLook), u16 n + record
+-- (Menu.encode).
+local SAVE_FILE, SAVE_MAGIC = "nfsc_save.dat", "NFSCSV1"
+local SAVE_EVERY, SAVE_LOAD = 2, 0.6
+local function owning() for _ in next, NOJIT do end return state.takerId ~= nil and state.takerId == me:getSteamID() end
+local function readSave() for _ in next, NOJIT do end
+    local s
+    if hasPermission("file.read", SAVE_FILE) then local ok, r = pcall(file.read, SAVE_FILE); if ok then s = r end end
+    if type(s) ~= "string" then local ok, r = pcall(file.readTemp, SAVE_FILE); if ok then s = r end end
+    local out = { recs = {} }
+    if type(s) ~= "string" or string.sub(s, 1, #SAVE_MAGIC) ~= SAVE_MAGIC then return out end
+    local pos = #SAVE_MAGIC
+    local function str(wide) for _ in next, NOJIT do end
+        local n
+        if wide then n = U.u16(s, pos); pos = pos + 2 else n = U.u8(s, pos); pos = pos + 1 end
+        local v = string.sub(s, pos + 1, pos + n)
+        if #v ~= n then error("short") end
+        pos = pos + n
+        return v
+    end
+    pcall(function() for _ in next, NOJIT do end                                       -- a damaged file: what came before the damage
+        out.car = str(false)
+        local count = U.u8(s, pos); pos = pos + 1
+        for _ = 1, count do for _ in next, NOJIT do end local name = str(false); out.recs[name] = { look = str(true), blob = str(true) } end
+    end)
+    return out
+end
+local function saveOf() for _ in next, NOJIT do end state.save = state.save or readSave(); return state.save end
+local function writeSave() for _ in next, NOJIT do end
+    local sv = saveOf()
+    local function str(v, wide) for _ in next, NOJIT do end return (wide and string.char(#v % 256, math.floor(#v / 256)) or string.char(#v)) .. v end
+    local o, n = { SAVE_MAGIC, str(sv.car or "") }, 0
+    for name, e in pairs(sv.recs) do for _ in next, NOJIT do end
+        if n < 255 and #name < 256 and #e.look < 65536 and #e.blob < 65536 then
+            n = n + 1
+            o[#o + 1] = str(name) .. str(e.look, true) .. str(e.blob, true)
+        end
+    end
+    table.insert(o, 3, string.char(n))
+    local data = table.concat(o)
+    local ok = hasPermission("file.write", SAVE_FILE) and pcall(file.write, SAVE_FILE, data)
+    if not ok then ok = pcall(file.writeTemp, SAVE_FILE, data) end
+    if not ok and not state.saveSaid then say("your setup didn't save: allow Write files (or temp files) for this chip"); state.saveSaid = true end
+end
+-- the record (Menu.encode) and its look for this car, written when it changed
+local function saveSetup(blob, look) for _ in next, NOJIT do end
+    if not owning() then return end
+    local sv = saveOf()
+    local e = sv.recs[state.car]
+    if e and e.blob == blob and sv.car == state.car then return end
+    sv.recs[state.car] = { look = look, blob = blob }
+    sv.car = state.car
+    writeSave()
+end
+local function saveRecord(rec) for _ in next, NOJIT do end
+    if not rec or not owning() then return end
+    local blob = Menu.encode(rec)
+    local e = saveOf().recs[state.car]
+    if e and e.blob == blob then return end
+    saveSetup(blob, Menu.encodeLook(Menu.lookOf(rec)))
+end
+local function sendRec(look, blob) for _ in next, NOJIT do end
+    net.start("nfsc_rec")
+    net.writeUInt(#look, 16)
+    net.writeData(look, #look)
+    net.writeUInt(#blob, 16)
+    net.writeData(blob, #blob)
+    net.send()
+end
+-- the owner's car loaded (or just taken): its saved setup on, as a menu close puts a record on, and sent to everyone
+local function restoreSetup() for _ in next, NOJIT do end
+    local sv = saveOf()
+    if sv.car ~= state.car then sv.car = state.car; writeSave() end
+    local e = sv.recs[state.car]
+    if not e then return end
+    local ok, L = pcall(Menu.decodeLook, e.look)
+    if not ok or not L then return end
+    state.recBlob, state.record = e.blob, nil
+    local q = state.jobs
+    q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, true) end
+    q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, false) end
+    q[#q + 1] = function() for _ in next, NOJIT do end sendRec(e.look, e.blob) end
+end
 -- CHIP DEVIATION (cost): closing the menu applies its record over the next frames, one part a frame (the look, the
 -- performance rebuild, the record sent), instead of all in the frame the key was pressed
 local function closeMenu() for _ in next, NOJIT do end
@@ -315,6 +415,7 @@ local function closeMenu() for _ in next, NOJIT do end
     local pick = m.chooseCar
     local name = pick ~= nil and state.carList and state.carList[pick + 1]
     if name then
+        saveRecord(state.menuCtx and state.menuCtx.record)      -- this car's setup kept before the switch
         net.start("nfsc_car")
         net.writeString(name)
         net.send()
@@ -329,15 +430,10 @@ local function closeMenu() for _ in next, NOJIT do end
     q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, true) end
     q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, false) end
     q[#q + 1] = function() for _ in next, NOJIT do end
-        -- everyone else: the look at once, the whole record kept for when they open the menu
-        local blob = Menu.encode(rec)
-        net.start("nfsc_rec")
-        local look = Menu.encodeLook(L)
-        net.writeUInt(#look, 16)
-        net.writeData(look, #look)
-        net.writeUInt(#blob, 16)
-        net.writeData(blob, #blob)
-        net.send()
+        -- everyone else: the look at once, the whole record kept for when they open the menu (and the owner's saved)
+        local blob, look = Menu.encode(rec), Menu.encodeLook(L)
+        sendRec(look, blob)
+        saveSetup(blob, look)
     end
 end
 -- the jobs: one a frame while the CPU allows, at least one every JOB_WAIT s
@@ -350,6 +446,18 @@ local function runJobs(load) for _ in next, NOJIT do end
     state.jobAt = now
     table.remove(q, 1)()
 end
+-- the car list (cars.json: the cars with chip data, tools/sf_build.py); without it the menu has no CAR SELECT.
+-- nil while it downloads
+local function carListReady() for _ in next, NOJIT do end
+    if state.carList == nil then
+        local okc, cj = pcall(want, "cars.json")
+        if okc and cj == nil then return nil end
+        local okd, list = pcall(json.decode, okc and cj or "", true)
+        state.carList = okd and type(list) == "table" and #list > 0 and list or false
+        state.arrived["cars.json"] = nil
+    end
+    return state.carList
+end
 -- G: the menu.dat download, then its tables decoded one step a frame (Menu.loader), then the menu
 local LOAD_STEP_LOAD = 0.8
 local function openMenu(load) for _ in next, NOJIT do end
@@ -359,14 +467,7 @@ local function openMenu(load) for _ in next, NOJIT do end
         if not state.menuSaid then say("loading the customize menu"); state.menuSaid = true end
         state.menuWanted = true; return
     end
-    -- the car list (cars.json: the cars with chip data, tools/sf_build.py); without it the menu has no CAR SELECT
-    if state.carList == nil then
-        local okc, cj = pcall(want, "cars.json")
-        if okc and cj == nil then state.menuWanted = true; return end
-        local okd, list = pcall(json.decode, okc and cj or "", true)
-        state.carList = okd and type(list) == "table" and #list > 0 and list or false
-        state.arrived["cars.json"] = nil
-    end
+    if carListReady() == nil then state.menuWanted = true; return end
     state.menuLoader = state.menuLoader or Menu.loader(dat)
     local now = timer.realtime()
     if (load or 0) > LOAD_STEP_LOAD and now - (state.loadStepAt or 0) < JOB_WAIT then state.menuWanted = true; return end
@@ -378,7 +479,8 @@ local function openMenu(load) for _ in next, NOJIT do end
     if #state.jobs > 0 then while #state.jobs > 0 do for _ in next, NOJIT do end table.remove(state.jobs, 1)() end end   -- the last closing first
     if not state.record and state.recBlob then
         local S = Menu.sharedOf(dat)
-        state.record = Menu.decode(state.recBlob, S.db, state.body.body.cartype)
+        local okr, r = pcall(Menu.decode, state.recBlob, S.db, state.body.body.cartype)   -- (a saved one may be older)
+        state.record = okr and r or nil
     end
     -- the FE's Autosculpt screens read the car's sculpt state: the car's part tables first (nfsc_parts.lua meta)
     if state.parts and (state.parts:meta() == nil or state.parts:vinylMeta() == nil) then state.menuWanted = true; return end
@@ -405,7 +507,13 @@ local function menuFrame(load) for _ in next, NOJIT do end
     if not m then return end
     local ok, err = pcall(m.frame, m, timer.frametime(), load)
     if not ok then say("customize menu stopped: " .. tostring(err)); closeMenu(); return end
-    if m.exitRequested then closeMenu() end
+    if m.exitRequested then closeMenu(); return end
+    -- the owner's setup saved as parts are chosen (keys used since the last look; paced, see "saved setups")
+    local now = timer.realtime()
+    if m.touched and load < SAVE_LOAD and now - (state.savePollAt or 0) >= SAVE_EVERY then
+        m.touched, state.savePollAt = false, now
+        saveRecord(state.menuCtx and state.menuCtx.record)
+    end
 end
 -- ------------------------------------------------------------------ the body against Source's world
 -- DEVIATION (PORT_EXCEPTIONS 5: the game's world collision, CollisionBodyWitness / the two-body impulse, is not ported):
@@ -867,6 +975,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         loaded = true
         say(state.car .. " loaded")
         if state.pendingLook then applyLook(state.pendingLook, false); state.pendingLook = nil end
+        if owning() and not state.restoreClaim then restoreSetup() end
         -- the car this client chose in the menu: the menu again (index.html toggleMenu(true): no intro sound)
         if state.reopenAt and timer.realtime() - state.reopenAt < REOPEN_WAIT and driving() then
             state.menuWanted, state.introPlayed = true, true
@@ -874,6 +983,17 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         state.reopenAt = nil
     end
     local load = cpuLoad()
+    if state.prompt and not driving() then state.prompt = nil end
+    -- just taken: the saved car first (when it is another and on the car list), else this car's saved setup
+    if state.restoreClaim and #state.jobs == 0 and load < JOB_LOAD then
+        local sv, list = saveOf(), carListReady()
+        if list ~= nil then
+            state.restoreClaim = nil
+            local found = false
+            if sv.car and sv.car ~= state.car and list then for _, n in ipairs(list) do for _ in next, NOJIT do end if n == sv.car then found = true end end end
+            if found then net.start("nfsc_car"); net.writeString(sv.car); net.send() else restoreSetup() end
+        end
+    end
     if state.menu and not driving() then closeMenu() end
     if state.menuWanted then if driving() then openMenu(load) else state.menuWanted, state.menuLoader = false, nil end end
     runJobs(load)
@@ -906,7 +1026,18 @@ hook.add("renderoffscreen", "nfsc_body", function() for _ in next, NOJIT do end
     if state.menu then state.menu:offscreen()
     elseif state.hud and riding() then state.hud:offscreen() end
 end)
+local function drawPrompt() for _ in next, NOJIT do end
+    local w, h = render.getResolution()
+    local x, y = w / 2, h * 0.4
+    render.setRGBA(0, 0, 0, 210)
+    render.drawRectFast(x - 300, y - 52, 600, 104)
+    render.setRGBA(255, 255, 255, 255)
+    render.drawText(x, y - 40, "Take ownership of this car?", 1)
+    render.drawText(x, y - 12, "Your customization saves to your computer and loads on this chip", 1)
+    render.drawText(x, y + 16, "Y / Enter: take it        N / Backspace: not now", 1)
+end
 hook.add("drawhud", "nfsc_hud", function() for _ in next, NOJIT do end
+    if state.prompt then drawPrompt(); return end
     if state.menu then state.menu:drawHud(); return end
     if state.hud and riding() and (state.level or 0) < 4 and cpuLoad() < LOAD_STOP then state.hud:draw() end
 end)
@@ -918,11 +1049,33 @@ hook.add("calcview", "nfsc_camera", function() for _ in next, NOJIT do end
     if view and riding() then return view end
 end)
 -- G: the customize menu (the driver's; the game's own key for it is the garage, here a key while seated)
+-- The first G in a car no one owns asks Take Ownership (nfsc_sv.lua nfsc_claim; the NFSU2 chip's garage does the same);
+-- "not now" opens the menu unsaved (asked again next G). An owned car's menu is its owner's alone.
+local function ownerName() for _ in next, NOJIT do end
+    for _, p in ipairs(find.allPlayers()) do for _ in next, NOJIT do end if p:isValid() and p:getSteamID() == state.takerId then return p:getName() end end
+    return "a player who left"
+end
 hook.add("inputPressed", "nfsc_menu", function(k) for _ in next, NOJIT do end
-    if k ~= KEY.G or not loaded then return end
+    if not loaded then return end
+    if state.prompt then
+        if k == KEY.Y or k == KEY.ENTER then
+            state.prompt, state.claiming = nil, true
+            net.start("nfsc_claim")
+            net.send()
+        elseif k == KEY.N or k == KEY.BACKSPACE or k == KEY.G then
+            state.prompt = nil
+            state.menuWanted = true
+        end
+        return
+    end
+    if k ~= KEY.G then return end
     if state.menu then closeMenu()
     elseif state.menuWanted then state.menuWanted, state.menuLoader = false, nil
-    elseif driving() then state.menuWanted = true end            -- think opens it (the loader's steps run there)
+    elseif driving() then                                          -- think opens it (the loader's steps run there)
+        if state.takerId == nil then if not state.claiming then state.prompt = true end
+        elseif owning() then state.menuWanted = true
+        else say("this car belongs to " .. ownerName()) end
+    end
 end)
 net.receive("nfsc_rec", function() for _ in next, NOJIT do end
     local look = net.readData(net.readUInt(16))
