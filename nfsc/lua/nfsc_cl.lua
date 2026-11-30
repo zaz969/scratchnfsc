@@ -297,7 +297,7 @@ local function fxLoad() for _ in next, NOJIT do end
     for _, k in ipairs({ "fx.png", "fx_trail.png", "fx_trail3.png" }) do for _ in next, NOJIT do end
         if not F.mats[k] then
             local b = get("post/" .. k); if not b then return false end
-            local path = file.existsTemp("nfsc_" .. k) and ("nfsc_" .. k) or file.writeTemp("nfsc_" .. k, b)
+            local path = file.existsTemp("nfsc_" .. k) or file.writeTemp("nfsc_" .. k, b)   -- both give the temp path
             F.mats[k] = material.createFromImage(path, "smooth nocull")
             return false
         end
