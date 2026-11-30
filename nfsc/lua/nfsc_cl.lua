@@ -655,7 +655,7 @@ local function startSim() for _ in next, NOJIT do end
     sim.afterIntegrate = bodyContact
     state.sim = sim
     state.rendDriver = R.CarRender.new(data, c)
-    state.cam = CAM.ChaseCamera.new(sim, data)
+    state.cam = CAM.ChaseCamera.new(sim, data, state.view)   -- state.view: the profile default until C is pressed
     state.cam.groundW = groundW
     state.stepCount = 0
     state.rest = 0
@@ -905,7 +905,7 @@ local function frame() for _ in next, NOJIT do end
             if riding() then
                 if not state.rcam then
                     state.rsim = { car = c, time = U.f32(state.playT) }
-                    state.rcam = CAM.ChaseCamera.new(state.rsim, state.phys)
+                    state.rcam = CAM.ChaseCamera.new(state.rsim, state.phys, state.view)
                     state.rcam.groundW = groundW
                 end
                 state.rsim.time = U.f32(state.playT)
@@ -1082,6 +1082,12 @@ hook.add("inputPressed", "nfsc_menu", function(k) for _ in next, NOJIT do end
             state.prompt = nil
             state.menuWanted = true
         end
+        return
+    end
+    -- C: the next camera view (0x486500 ids 0..4 bumper / hood / close / far / drift; mover vf20 0x47CC80)
+    if k == KEY.C and not state.menu then
+        local cam = riding() and state.rcam or state.cam
+        if cam then state.view = (cam.view + 1) % 5; cam:setView(state.view) end
         return
     end
     if k ~= KEY.G then return end
