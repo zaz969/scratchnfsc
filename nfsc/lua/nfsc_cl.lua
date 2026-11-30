@@ -1116,7 +1116,9 @@ hook.add("drawhud", "nfsc_hud", function() for _ in next, NOJIT do end
 end)
 hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d) for _ in next, NOJIT do end
     if sky or sky3d or not state.info or not state.rend or not state.proxy or (state.level or 0) >= 4 then return end
+    -- the render state that runs: the driver's while this client controls the car, else the watcher's
     local rend, c = state.rend, state.proxy
+    if controlling() and state.rendDriver and state.sim then rend, c = state.rendDriver, state.sim.car end
     local v = c.body and c.body.vel or { 0, 0, 0 }
     state.post:drawFlares({ pivot = state.pivot, L = rend.pkt and rend.pkt.lightsOn or 0, B = rend.pkt and rend.pkt.lightsBroken or 0,
         t = state.playT or 0, speed = sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]), nos = c.engine and c.engine.nosOn >= 1 })
