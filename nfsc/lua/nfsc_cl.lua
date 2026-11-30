@@ -966,6 +966,9 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         if not (pj and dat) then return end
         state.phys = NFSC.prepare(json.decode(pj, true))
         state.stockPhys = state.phys
+        -- the exe trig tables for every client (a watcher builds no chase camera; the police light flash needs sin16)
+        do for _ in next, NOJIT do end local X = state.phys.camera.exe
+            CAM.setTables({ consts = X.consts, asin_tbl = X.asin_tbl, asin_levels = X.asin_levels, atan0 = state.phys.exe.atan0 }) end
         state.body = Body.new(dat, { units = UNITS, name = state.car })
         state.arrived[state.car .. ".json"], state.arrived[state.car .. ".dat"] = nil, nil
         makeCar()
@@ -1018,7 +1021,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     state.level = loadLevel()
     if state.info and hasPermission("file.writeTemp") and state.post:load() then state.post:setCar(state.info) end
     if load > LOAD_STOP and not controlling() then return end
-    local ok, err = xpcall(frame, debug.traceback)
+    local ok, err = xpcall(frame, function(e, tb) for _ in next, NOJIT do end return tostring(e) .. "\n" .. tostring(tb or debug.traceback()) end)
     if not ok then hook.remove("think", "nfsc_cl"); error(err) end
     menuFrame(load)
     -- the channels between render ticks (one-shots ending, the menu's sounds)
