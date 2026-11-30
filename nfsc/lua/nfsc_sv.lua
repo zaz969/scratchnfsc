@@ -27,6 +27,7 @@ local driverNow = nil
 local controller = owner()
 local lastRaw = nil                 -- the newest snapshot, for clients that come later (a resting car sends none)
 local lastRec = nil                 -- the customize record the driver last closed the G menu with: {look, record}
+local carGen = 0                    -- counts the car changes (nfsc_car): a client loads each generation anew
 
 local function axesToAngle(fx, fy, fz, lz, uz) for _ in next, NOJIT do end
     return Angle(atan2(-fz, sqrt(fx * fx + fy * fy)) * RAD_DEG, atan2(fy, fx) * RAD_DEG, atan2(lz, uz) * RAD_DEG)
@@ -52,6 +53,7 @@ end
 local function tellSetup(to) for _ in next, NOJIT do end
     net.start("nfsc_setup")
     net.writeString(CONFIG.CAR)
+    net.writeUInt(carGen, 16)
     net.writeVector(origin)
     -- the entities the ground traces skip, by index (an entity just made may not have reached the client yet, so a
     -- written entity could arrive as NULL)
@@ -110,6 +112,18 @@ net.receive("nfsc_rec", function(_, from) for _ in next, NOJIT do end
     net.writeUInt(n, 16)
     net.writeData(rec, n)
     net.send(to)
+end)
+
+-- the G menu's car list (CAR SELECT, PORT_EXCEPTIONS 24): the driver's (or the controller's) choice becomes the car for
+-- everyone; the record of the last car goes (the new car starts stock)
+net.receive("nfsc_car", function(_, from) for _ in next, NOJIT do end
+    if from ~= driverNow and from ~= controller then return end
+    local name = net.readString()
+    if #name == 0 or #name > 40 or not string.match(name, "^[%w_]+$") then return end
+    CONFIG.CAR = name
+    carGen = (carGen + 1) % 65536
+    lastRec = nil
+    tellSetup(nil)
 end)
 
 -- the seats, one each 0.3 s as the prop allowance lets it

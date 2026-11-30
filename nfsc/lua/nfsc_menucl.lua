@@ -162,7 +162,8 @@ function M.recordOf(db, body, presetLayers) for _ in next, NOJIT do end
 end
 
 -- ctx: {dat, body (body.json), phys (the car data), carName, record, show(record, edit) (the preview), sculptState(),
--- presetLayers (vinyl/<car>.json preset_layers), feSounds, onSound(i)}
+-- presetLayers (vinyl/<car>.json preset_layers), feSounds, onSound(i), cars ({names, current}: the car list),
+-- introPlayed (reopened after a car change: no intro sound)}
 function M.new(ctx) for _ in next, NOJIT do end
     local self = setmetatable({ ctx = ctx, mask = 0, open = true }, M)
     local S = sharedOf(ctx.dat)
@@ -198,7 +199,16 @@ function M.new(ctx) for _ in next, NOJIT do end
     function vars:get(k) for _ in next, NOJIT do end return self.t[k] end
     function vars:set(k, v) for _ in next, NOJIT do end self.t[k] = v end
     self.session = SC.CustomizeSession.new(page)
-    self.host = SC.Host.new(E, { ec = S.ec, vars = vars, session = self.session, clock = page.clock,
+    -- the car list (CAR SELECT, PORT_EXCEPTIONS 24; index.html ctx.cars): ctx.cars = {names, current (0-based)};
+    -- choosing closes the menu with chooseCar set (the client loads that car, then opens the menu again)
+    local cars
+    if ctx.cars then
+        cars = { list = function() for _ in next, NOJIT do end local o = {}; for i, n in ipairs(ctx.cars.names) do for _ in next, NOJIT do end o[i] = string.upper(n) end; return o end,
+            current = function() for _ in next, NOJIT do end return ctx.cars.current end,
+            choose = function(i) for _ in next, NOJIT do end self.chooseCar = i; self.exitRequested = true end }
+    end
+    self.host = SC.Host.new(E, { ec = S.ec, vars = vars, session = self.session, clock = page.clock, cars = cars,
+        introPlayed = ctx.introPlayed,
         onExit = function() for _ in next, NOJIT do end self.exitRequested = true end, feSounds = ctx.feSounds, onSound = ctx.onSound })
     -- the drawer: the HUD's, on this poly list (its textures are this set's)
     self.draw = setmetatable({ head = head, dat = S.dat, base = S.base, tag = "menu", mats = {}, polys = {} }, HudCl)

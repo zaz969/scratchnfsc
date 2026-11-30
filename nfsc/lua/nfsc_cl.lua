@@ -214,8 +214,12 @@ net.receive("nfsc_snap", function() for _ in next, NOJIT do end
 end)
 
 -- ------------------------------------------------------------------ setup and who drives
+-- the car (name, generation: the server counts each car change; a new generation is loaded even for the same name, as
+-- the page's load() takes a fresh car)
 net.receive("nfsc_setup", function() for _ in next, NOJIT do end
-    state.car = net.readString()
+    local name, gen = net.readString(), net.readUInt(16)
+    if state.car == nil then state.car, state.gen = name, gen end
+    state.wantCar, state.wantGen = name, gen
     local o = net.readVector()
     state.origin = { o[1], o[2], o[3] }
     filterIdx = {}
@@ -305,6 +309,18 @@ local function closeMenu() for _ in next, NOJIT do end
     if not m then return end
     state.menu = nil
     pcall(m.destroy, m)
+    -- the car list's choice (CAR SELECT, PORT_EXCEPTIONS 24; index.html toggleMenu): the server switches every client
+    -- to that car (nfsc_car -> nfsc_setup), then this client opens the menu again without the intro sound. The record
+    -- is not applied: the new car starts from its stock record, as the page's load() does.
+    local pick = m.chooseCar
+    local name = pick ~= nil and state.carList and state.carList[pick + 1]
+    if name then
+        net.start("nfsc_car")
+        net.writeString(name)
+        net.send()
+        state.reopenAt = timer.realtime()
+        return
+    end
     local rec = state.menuCtx and state.menuCtx.record
     if not rec then return end
     state.record = rec
@@ -343,6 +359,14 @@ local function openMenu(load) for _ in next, NOJIT do end
         if not state.menuSaid then say("loading the customize menu"); state.menuSaid = true end
         state.menuWanted = true; return
     end
+    -- the car list (cars.json: the cars with chip data, tools/sf_build.py); without it the menu has no CAR SELECT
+    if state.carList == nil then
+        local okc, cj = pcall(want, "cars.json")
+        if okc and cj == nil then state.menuWanted = true; return end
+        local okd, list = pcall(json.decode, okc and cj or "", true)
+        state.carList = okd and type(list) == "table" and #list > 0 and list or false
+        state.arrived["cars.json"] = nil
+    end
     state.menuLoader = state.menuLoader or Menu.loader(dat)
     local now = timer.realtime()
     if (load or 0) > LOAD_STEP_LOAD and now - (state.loadStepAt or 0) < JOB_WAIT then state.menuWanted = true; return end
@@ -364,6 +388,13 @@ local function openMenu(load) for _ in next, NOJIT do end
         sculptState = function() for _ in next, NOJIT do end return state.parts and state.parts:sculptState() end,
         presetLayers = VM and VM.preset_layers or nil,
         feSounds = soundOK() and state.snd:feMap() or nil, onSound = function(i) for _ in next, NOJIT do end if soundOK() then state.snd:feSound(i) end end }
+    if state.carList then
+        local cur = -1
+        for i, n in ipairs(state.carList) do for _ in next, NOJIT do end if n == state.car then cur = i - 1; break end end
+        ctx.cars = { names = state.carList, current = cur }
+    end
+    ctx.introPlayed = state.introPlayed
+    state.introPlayed = nil
     local okm, m = pcall(Menu.new, ctx)
     if not okm then say("customize menu stopped: " .. tostring(m)); return end
     state.menuCtx = ctx
@@ -486,7 +517,19 @@ local function startSim() for _ in next, NOJIT do end
     local sim = NFSC.Sim.new(data, { ground = ground })
     local c = sim.car
     local last = state.snaps[#state.snaps]
-    if last then
+    if last and state.placeNew then
+        -- a new car (CAR SELECT): the page's reset() puts it at rest on its wheels at the start; the chip keeps it where
+        -- the last car stood (DEVIATION: position and orientation kept, at rest, its height set on the ground under it)
+        state.placeNew = false
+        local p = { last.pos[1], last.pos[2], last.pos[3] }
+        local gq = ground:query(p)
+        if gq.d > -50 then p[2] = p[2] + gq.d + c:spawnHeight(0) end
+        c.body.pos = p
+        c.body.q = { last.q[1], last.q[2], last.q[3], last.q[4] }
+        c.body.M = NFSC.quatToRows(c.body.q)
+        c.body.Iinv = c.body:worldInvInertia()
+        sim.time = U.f32(last.t + sim.dt)
+    elseif last then
         c.body.pos = { last.pos[1], last.pos[2], last.pos[3] }
         c.body.q = { last.q[1], last.q[2], last.q[3], last.q[4] }
         c.body.M = NFSC.quatToRows(c.body.q)
@@ -722,7 +765,7 @@ local function frame() for _ in next, NOJIT do end
         -- and shown from the last render state
         if (state.rest >= REST_T or sim.sumScaled == 0) and state.bodyWork then bodyTick(state.rendDriver) end
     else
-        state.sim = nil
+        state.sim, state.placeNew = nil, false
         local L = state.snaps
         if #L == 0 then return end
         local a, b, t = playback(dt)
@@ -774,8 +817,38 @@ end
 
 -- ------------------------------------------------------------------ hooks
 local loaded = false
+-- a car change (nfsc_setup with a new generation): everything of the old car let go; think loads the new one
+local function unloadCar() for _ in next, NOJIT do end
+    local m = state.menu
+    state.menu = nil
+    if m then pcall(m.destroy, m) end
+    state.menuWanted, state.menuLoader, state.menuCtx, state.menuSaid = false, nil, nil, false
+    state.jobs = {}
+    if state.body then pcall(state.body.destroy, state.body) end
+    if state.pivot and state.pivot:isValid() then state.pivot:remove() end
+    if state.hud then pcall(state.hud.destroy, state.hud) end
+    local old = string.lower(state.car)
+    for f in pairs(state.arrived) do for _ in next, NOJIT do end
+        if string.sub(f, 1, 6) == "parts/" or f == "vinyl/" .. old .. ".json" then state.arrived[f] = nil end
+    end
+    state.phys, state.stockPhys, state.body, state.parts, state.pivot = nil, nil, nil, nil, nil
+    state.proxy, state.rend, state.info, state.timer = nil, nil, nil, nil
+    state.sim, state.rendDriver, state.cam, state.rcam, state.rsim = nil, nil, nil, nil, nil
+    state.hud, state.hudLoader = nil, nil
+    state.record, state.recBlob, state.pendingLook, state.pairs = nil, nil, nil, nil
+    state.poseCur, state.posePrev, state.camCur, state.camPrev = nil, nil, nil, nil
+    state.bodyWork, state.partsSaid, state.far = false, nil, false
+    view = nil
+    state.placeNew = true
+    loaded = false
+end
+local REOPEN_WAIT = 60                                     -- s: how long a chosen car may take to load and reopen the menu
 hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     if not state.car or not state.origin then return end
+    if state.wantGen ~= state.gen then
+        if loaded then unloadCar() end
+        state.car, state.gen = state.wantCar, state.wantGen
+    end
     if not loaded then
         local pj = want(state.car .. ".json")
         local dat = want(state.car .. ".dat")
@@ -783,7 +856,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         state.phys = NFSC.prepare(json.decode(pj, true))
         state.stockPhys = state.phys
         state.body = Body.new(dat, { units = UNITS, name = state.car })
-        state.arrived = {}
+        state.arrived[state.car .. ".json"], state.arrived[state.car .. ".dat"] = nil, nil
         makeCar()
         state.parts = Parts.new(state.body, state.car, function(f) for _ in next, NOJIT do end
             local ok, s = pcall(want, f)
@@ -794,6 +867,11 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         loaded = true
         say(state.car .. " loaded")
         if state.pendingLook then applyLook(state.pendingLook, false); state.pendingLook = nil end
+        -- the car this client chose in the menu: the menu again (index.html toggleMenu(true): no intro sound)
+        if state.reopenAt and timer.realtime() - state.reopenAt < REOPEN_WAIT and driving() then
+            state.menuWanted, state.introPlayed = true, true
+        end
+        state.reopenAt = nil
     end
     local load = cpuLoad()
     if state.menu and not driving() then closeMenu() end
