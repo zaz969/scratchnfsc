@@ -401,7 +401,7 @@ function M:frame() for _ in next, NOJIT do end
                 local o = A.opts[p]
                 local src = o and o.bundle and self:part(o.bundle)
                 if not src then
-                    parts[#parts + 1] = { slot = s, part = p, present = false, lods = {}, attrs = (o and o.attrs) or {} }
+                    parts[#parts + 1] = { slot = s, part = p, managed = true, present = false, lods = {}, attrs = (o and o.attrs) or {} }
                 else
                     loaded[p] = src
                     local h = src.head
@@ -413,7 +413,7 @@ function M:frame() for _ in next, NOJIT do end
                     local tb
                     if s == 0x4E and (attrs.CARBONFIBRE or 0) ~= 0 then tb = { "900", 0x4A }
                     elseif s ~= 0x58 and s ~= 0x59 then tb = { "588", 0x4A } end
-                    parts[#parts + 1] = { slot = s, part = p, present = h.lods[1] ~= nil, lods = h.lods, model = model,
+                    parts[#parts + 1] = { slot = s, part = p, managed = true, present = h.lods[1] ~= nil, lods = h.lods, model = model,
                         attrs = attrs, table = tb }
                 end
             end

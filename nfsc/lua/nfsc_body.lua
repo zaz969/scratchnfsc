@@ -611,54 +611,62 @@ end
 
 -- the coroutine body: every non-moving entry merged into groups in the body pivot's frame (Md), every moving entry
 -- (wheels, brakes) its own groups in model space, placed by render matrix each frame
--- old: the shown set of the same draw list (an Autosculpt change): its groups no morphable draw and no moved entry
--- feeds keep their meshes (shared, refcounted); only the rest is rebuilt
-local function sameR(a, b) for _ in next, NOJIT do end
-    if a == b then return true end
-    if not a or not b then return false end
-    for i = 1, 16 do for _ in next, NOJIT do end if a[i] ~= b[i] then return false end end
-    return true
+-- old: the shown set (a G-menu change: parts swapped, Autosculpt values): a group whose content key (its entries,
+-- their matrices, draws and atlas pieces) matches the old set's group keeps its meshes (shared, refcounted); groups
+-- with morphable draws are always rebuilt. Aftermarket parts' draws group apart from the stock ones, so a part swap
+-- leaves the stock groups alone.
+local pieceIds = setmetatable({}, { __mode = "k" })
+local nextPiece = 0
+local function pieceId(sp) for _ in next, NOJIT do end
+    local id = pieceIds[sp]
+    if not id then nextPiece = nextPiece + 1; id = nextPiece; pieceIds[sp] = id end
+    return id
 end
 function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
-    local set = { groups = {}, moving = {}, holos = {}, baseSig = signature(list), R = {} }
+    local set = { groups = {}, moving = {}, holos = {} }
     for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end self:sheet(i); coroutine.yield() end   -- temp files written here, not in a render hook
     local Mi = invRigid(Md)
-    local plan, dirtyG, n = {}, {}, 0
+    local managed = {}
+    for _, p in ipairs(self.body.parts or {}) do for _ in next, NOJIT do end if p.managed then managed[p.slot] = true end end
+    local plan, dirtyG, cks = {}, {}, {}
     for _, e in ipairs(list) do for _ in next, NOJIT do end
         local md = e.model ~= "DEBUG_LOD_CUBE" and U.key(self.body.models, e.model) or nil
         if md then
-            n = n + 1
             local moving = e.wheel ~= nil
             local R = (not moving) and mmulRaw(e.matrix, Mi) or nil
-            set.R[n] = R
-            local moved = not (old and sameR(R, old.R[n]))
+            local ek = e.slot .. ":" .. e.model .. ":" .. (e.wheel or "") .. ":" .. (e.dual or "") .. ":" .. (e.tip or "") ..
+                (R and (":" .. table.concat(R, ",")) or "")
+            local fam = managed[e.slot] and "|p" or ""
             local holder, hk = set.groups, "G"
             if moving then
                 local k = movingKey(e)
                 set.moving[k] = set.moving[k] or { groups = {} }
                 holder, hk = set.moving[k].groups, k
             end
-            for _, d in ipairs(md.draws) do for _ in next, NOJIT do end
+            for di, d in ipairs(md.draws) do for _ in next, NOJIT do end
                 local morph = d.prov and d.group and "|m" or ""   -- morphable draws in their own groups
                 for _, P in ipairs(drawPieces(self, e, md, d)) do for _ in next, NOJIT do end
                     local _, mkey = self:materialFor(P.sp)
                     local lk = P.light and (P.light.bit .. ":" .. P.light.state) or "-"
-                    local gk = mkey .. "|" .. lk .. morph
+                    local gk = mkey .. "|" .. lk .. fam .. morph
                     local g = groupAdd(holder, gk, mkey, P.light, P.sp.kind)
                     g.hk, g.gk = hk, gk
-                    if morph ~= "" or moved then dirtyG[g] = true end
+                    if morph ~= "" then dirtyG[g] = true end
+                    local c = cks[g]; if not c then c = {}; cks[g] = c end
+                    c[#c + 1] = ek .. "#" .. di .. "#" .. pieceId(P.sp)
                     plan[#plan + 1] = { g, d, P.sp, R }
                 end
             end
         end
         coroutine.yield()
     end
+    for g, c in pairs(cks) do for _ in next, NOJIT do end g.ck = table.concat(c, "|") end
     -- the old set's group for g, when its meshes are all still alive
     local function oldOf(g) for _ in next, NOJIT do end
         if not old or dirtyG[g] then return nil end
         local og
         if g.hk == "G" then og = old.groups[g.gk] else og = old.moving[g.hk] and old.moving[g.hk].groups[g.gk] end
-        if not og or not og.meshes or #og.meshes == 0 then return nil end
+        if not og or og.ck ~= g.ck or not og.meshes or #og.meshes == 0 then return nil end
         for _, m in ipairs(og.meshes) do for _ in next, NOJIT do end if not self.meshRef[m] then return nil end end
         return og
     end
@@ -732,7 +740,7 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
     if not set and not self.thread then
         local L, M = list, Md
         local cur = self.current
-        local old = cur and cur ~= self.retired and not self.dirty and cur.baseSig == signature(list) and cur or nil
+        local old = cur and cur ~= self.retired and not self.dirty and cur or nil
         self.thread = coroutine.create(function() for _ in next, NOJIT do end self.sets[sig] = self:buildSet(L, M, old) end)
     end
     if self.thread then
