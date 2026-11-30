@@ -590,7 +590,7 @@ end
 local MAXQ = 2048                                          -- quads per mesh.generate (8192 primitives allowed)
 local function flush(q, n) for _ in next, NOJIT do end
     if n == 0 then return end
-    mesh.generate(nil, MATERIAL_QUADS, n, function() for _ in next, NOJIT do end
+    mesh.generate(nil, MATERIAL.QUADS, n, function() for _ in next, NOJIT do end
         for i = 1, n * 4 do for _ in next, NOJIT do end
             local v = q[i]
             mesh.writePosition(v[1]); mesh.writeColor(v[2], v[3], v[4], v[5]); mesh.writeUV(0, v[6], v[7]); mesh.advanceVertex()
