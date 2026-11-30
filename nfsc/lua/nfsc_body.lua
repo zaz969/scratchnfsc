@@ -639,6 +639,8 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
     -- the asked set once built and painted, else the one shown (its pieces keep their places through a repaint)
     set = self.sets[sig]
     if not set or self.dirty or not self.painted then set = self.current end
+    -- settled: the asked set is built, painted and shown (nothing left for later frames)
+    self.settled = self.sets[sig] ~= nil and self.sets[sig] == set and not self.thread and not self.dirty and self.painted == true
     if not set then return false end
     if not set.shown then self:showSet(set, pivot) end
     if set ~= self.current then
@@ -732,6 +734,7 @@ end
 -- stale. The shown one stays up until its rebuild is painted, then goes; a nearly full atlas starts over (one repaint).
 function Body:invalidate() for _ in next, NOJIT do end
     self.thread = nil
+    self.settled = false
     for _, set in pairs(self.sets) do for _ in next, NOJIT do end if set ~= self.current then freeSet(self, set) end end
     self.sets = {}
     if self.current then self.retired = self.current end
