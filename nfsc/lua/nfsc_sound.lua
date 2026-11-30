@@ -57,6 +57,7 @@ function M:common() for _ in next, NOJIT do end
     return C
 end
 function M:file(name) for _ in next, NOJIT do end
+    if name == nil then return nil end
     local f = self.files[name]
     if f ~= nil then return f or nil end
     local s = self.ctx.want("snd/" .. name .. ".dat")
