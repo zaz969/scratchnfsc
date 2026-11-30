@@ -13,15 +13,21 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 --               ExtendedCustomization's AllowStockRimsPaint);
 --   decals:     records +0xC78 / +0xC84 = the slot-0x64 / 0x65 part's texture when slot 0x58 / 0x59 is filled
 --               (options.decals; textures in decals.dat), else the default texture;
---   generic vinyl: slot 0x5E's table records and GENERIC_<TEXTURE> skin (vinyl/<car>.json, generic/<hash>.dat).
--- The CarRenderInfo tables are rebuilt from the stock ones in the page's order (rim, generic, decals).
+--   generic vinyl: slot 0x5E's table records and GENERIC_<TEXTURE> skin (vinyl/<car>.json, generic/<hash>.dat);
+--   layered vinyls: the record's layers (+2) -> ride (0x4AE930) -> the compositor (nfsc_vinyl.lua, 1024 x 1024 canvas,
+--               PORT_EXCEPTIONS 29) -> a PNG (nfsc_png.lua) as ride +0x48's skin (DUMMY_SKIN<n>) and the skin records
+--               of the tables (0x7CE880 [0xEA], layers present); index.html vinylApply. The compositor runs as a job
+--               over frames (tick); the car keeps its last skin until the new one is made.
+-- The CarRenderInfo tables are rebuilt from the stock ones in the page's order (rim, layers, generic, decals).
 -- Files download as they are needed; the car keeps its current look until every file of the new one has arrived (a
 -- file that fails is left out, as the page goes on without it).
--- Not on the chip: the layered vinyls (the compositor, nfsc_vinyl.js): the record keeps them.
 local U = require("nfsc_util.lua")
 local Body = require("nfsc_body.lua")
 local SC = require("nfsc_sculpt.lua")
 local CUST = require("nfsc_custom.lua")
+local VINYL = require("nfsc_vinyl.lua")
+local PNG = require("nfsc_png.lua")
+local SKIN = 1024                                          -- the chip's compositor canvas (PORT_EXCEPTIONS 29)
 local f32 = U.f32
 
 local M = {}
@@ -105,6 +111,9 @@ function M:set(L) for _ in next, NOJIT do end
     self.wanted = L
     self.pending = true
 end
+-- the car's vinyl file (vinyl/<car>.json: preset layers, generic list, skin tables): nil while it downloads, false
+-- when the car has none
+function M:vinylMeta() for _ in next, NOJIT do end return jsonOf(self, "vinyl/" .. self.car .. ".json") end
 -- the FE car's Autosculpt state (page.sculptState): the Sculpt of the shown car's parts (nil before car.dat)
 function M:sculptState() for _ in next, NOJIT do end
     local A = self:meta()
@@ -144,6 +153,10 @@ local function filesReady(self, A, slots, L) for _ in next, NOJIT do end
             local D = O.decals[side]
             if D and L.slots[D.tex_slot] ~= nil then need(sourceOf(self, "decals.dat", "decals")) end
         end
+    end
+    if (L.vinyl and #L.vinyl > 0) or self.vinylState then
+        need(jsonOf(self, "vinyl/" .. self.car .. ".json"))
+        need(sourceOf(self, "vinyl/lib.dat", "vlib"))
     end
     local gv = L.slots[0x5E]
     if gv ~= nil then
@@ -245,7 +258,65 @@ local function applyGeneric(self, L, st) for _ in next, NOJIT do end
     st.generic = g.tables or {}
 end
 
--- index.html applyTables: the stock tables, then the rim's records, the generic vinyl's, the window decals'
+-- the layered vinyls (index.html vinylApply): a new layer list (or edited layer) starts a compositor job
+local function layerKey(L) for _ in next, NOJIT do end
+    local t = { tostring(L.edit or -1) }
+    for _, Ly in ipairs(L.vinyl or {}) do for _ in next, NOJIT do end
+        t[#t + 1] = table.concat({ tostring(Ly.part), Ly.x, Ly.y, Ly.a, Ly.b, Ly.sx, Ly.sy, Ly.mirror }, ":")
+        for _, c in ipairs(Ly.colours) do for _ in next, NOJIT do end t[#t + 1] = tostring(c.part) .. "/" .. c.b1 .. "/" .. c.b2 end
+    end
+    return table.concat(t, ",")
+end
+local function startVinyl(self, L) for _ in next, NOJIT do end
+    local has = L.vinyl and #L.vinyl > 0
+    if not has and not self.vinylState then return end        -- (the page: no context yet and no layers: nothing)
+    local key = layerKey(L)
+    if key == self.vinylKey then return end
+    local meta = jsonOf(self, "vinyl/" .. self.car .. ".json")
+    local libSrc = sourceOf(self, "vinyl/lib.dat", "vlib")
+    if not meta or not libSrc then return end
+    self.vinylKey = key
+    if not meta.skin.dest or not meta.skin.texture then return end   -- no composite skin (ride +0x48 = 0, 0x7C2A10)
+    if not self.vlib then self.vlib = VINYL.library(libSrc.dat) end
+    if not self.comp then self.comp = VINYL.Compositor.new(self.vlib, meta) end
+    local list, edit = L.vinyl or {}, L.edit
+    local job
+    job = coroutine.create(function() for _ in next, NOJIT do end
+        local ride = VINYL.rideFromRecord(list, meta, edit, self.vlib.consts)
+        local canvas, note = nil, nil
+        if #ride.layers > 0 then canvas, note = self.comp:run(ride, SKIN, SKIN) end
+        local png = canvas and PNG.encode(canvas, SKIN, SKIN) or nil
+        canvas = nil
+        -- the masks go unless a layer is being edited (the editor's next step reuses them and the LOWER cache)
+        if not (edit and edit >= 0) then self.comp:release() end
+        self.vjobResult = { co = job, on = #ride.layers > 0, png = png, note = note, dest = meta.skin.dest, list = meta.skin.tables_with_layers }
+    end)
+    self.vjob = job
+end
+-- a slice of the compositor job (cl think, every frame while there is one): load = the chip's CPU share
+local VJOB_SLICE, VJOB_LOAD = 0.004, 0.7
+function M:tick(load) for _ in next, NOJIT do end
+    local co = self.vjob
+    if not co then return end
+    if (load or 0) > VJOB_LOAD then return end
+    local from = timer.systime()
+    while timer.systime() - from < VJOB_SLICE do for _ in next, NOJIT do end
+        coroutine.resume(co)                               -- (Starfall's resume is unprotected: an error goes up)
+        if coroutine.status(co) == "dead" then
+            self.vjob = nil
+            local res = self.vjobResult
+            if not res or res.co ~= co then return end
+            -- the composite in place: ride +0x48's texture and the tables with / without layers
+            if res.png then self.body:imageTexture(res.dest, res.png, SKIN, SKIN) else self.body:imageTexture(res.dest, nil) end
+            self.vinylState = { on = res.on, list = res.list }
+            self.vinylVer = (self.vinylVer or 0) + 1
+            self.pending = true
+            return
+        end
+    end
+end
+
+-- index.html applyTables: the stock tables, then the rim's records, the layers', the generic vinyl's, the window decals'
 local function applyTables(self, st) for _ in next, NOJIT do end
     local B = self.body.body
     local T = U.deepCopy(self.baseTables)
@@ -254,6 +325,8 @@ local function applyTables(self, st) for _ in next, NOJIT do end
         if T[kk] then T[kk][i + 1] = { rec[1], rec[2] } end
     end
     for _, r in ipairs(st.rim or {}) do for _ in next, NOJIT do end put(r[1], r[2], r[3]) end
+    local VS = self.vinylState
+    if VS then for _, r in ipairs(VS.list or {}) do for _ in next, NOJIT do end put(r[1], r[2], VS.on and r[4] or r[3]) end end
     for _, r in ipairs(st.generic or {}) do for _ in next, NOJIT do end put(r[1], r[2], r[3]) end
     for _, d in ipairs(st.decals or {}) do for _ in next, NOJIT do end
         local kk = tableKey(T, d[1])
@@ -369,12 +442,13 @@ function M:frame() for _ in next, NOJIT do end
     B.cri_materials["40c"] = self.baseCri40c
     B.ride_paint1 = nil
     applyRim(self, L, st)
+    startVinyl(self, L)
     applyGeneric(self, L, st)
     applyDecals(self, L, st)
     applyTables(self, st)
     local e = L.paint1
     local lookKey = table.concat({ tostring(L.slots[0x54]), tostring(L.slots[0x5E]), tostring(L.slots[0x64]),
-        tostring(L.slots[0x65]), e and (e.swatch .. ":" .. e.group .. ":" .. e.b4 .. ":" .. e.b5) or "-" }, ",")
+        tostring(L.slots[0x65]), e and (e.swatch .. ":" .. e.group .. ":" .. e.b4 .. ":" .. e.b5) or "-", tostring(self.vinylVer) }, ",")
     local lookChanged = lookKey ~= self.lookKey
     if lookChanged then self.lookKey = lookKey; self.body:invalidate() end
     if changed and self.models then

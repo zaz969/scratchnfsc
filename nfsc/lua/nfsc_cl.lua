@@ -316,7 +316,9 @@ local function closeMenu() for _ in next, NOJIT do end
         -- everyone else: the look at once, the whole record kept for when they open the menu
         local blob = Menu.encode(rec)
         net.start("nfsc_rec")
-        net.writeData(Menu.encodeLook(L), Menu.LOOK_BYTES)
+        local look = Menu.encodeLook(L)
+        net.writeUInt(#look, 16)
+        net.writeData(look, #look)
         net.writeUInt(#blob, 16)
         net.writeData(blob, #blob)
         net.send()
@@ -355,10 +357,12 @@ local function openMenu(load) for _ in next, NOJIT do end
         state.record = Menu.decode(state.recBlob, S.db, state.body.body.cartype)
     end
     -- the FE's Autosculpt screens read the car's sculpt state: the car's part tables first (nfsc_parts.lua meta)
-    if state.parts and state.parts:meta() == nil then state.menuWanted = true; return end
+    if state.parts and (state.parts:meta() == nil or state.parts:vinylMeta() == nil) then state.menuWanted = true; return end
+    local VM = state.parts and state.parts:vinylMeta()
     local ctx = { dat = dat, body = state.body.body, phys = state.stockPhys, carName = state.car, record = state.record,
-        show = function(rec) for _ in next, NOJIT do end applyLook(Menu.lookOf(rec), true) end,
+        show = function(rec, edit) for _ in next, NOJIT do end applyLook(Menu.lookOf(rec, edit), true) end,
         sculptState = function() for _ in next, NOJIT do end return state.parts and state.parts:sculptState() end,
+        presetLayers = VM and VM.preset_layers or nil,
         feSounds = soundOK() and state.snd:feMap() or nil, onSound = function(i) for _ in next, NOJIT do end if soundOK() then state.snd:feSound(i) end end }
     local okm, m = pcall(Menu.new, ctx)
     if not okm then say("customize menu stopped: " .. tostring(m)); return end
@@ -803,6 +807,11 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         if not ok then say("the car's parts failed: " .. tostring(changed)); state.parts.pending = false
         elseif changed then state.info = drawInfo(); state.bodyWork = true end
     end
+    -- the layered vinyl compositor's job (nfsc_parts.lua tick: a slice of it while the CPU allows)
+    if state.parts and state.parts.vjob then
+        local okv, err = pcall(state.parts.tick, state.parts, load)
+        if not okv then say("the vinyl compositor stopped: " .. tostring(err)); state.parts.vjob = nil end
+    end
     -- 5.9 frame gate: past LOAD_STOP nothing runs but the controller's physics (a frame without it would freeze the car
     -- for everyone)
     state.level = loadLevel()
@@ -838,7 +847,7 @@ hook.add("inputPressed", "nfsc_menu", function(k) for _ in next, NOJIT do end
     elseif driving() then state.menuWanted = true end            -- think opens it (the loader's steps run there)
 end)
 net.receive("nfsc_rec", function() for _ in next, NOJIT do end
-    local look = net.readData(Menu.LOOK_BYTES)
+    local look = net.readData(net.readUInt(16))
     local n = net.readUInt(16)
     state.recBlob = net.readData(n)
     state.record = nil                                       -- decoded when this client opens the menu

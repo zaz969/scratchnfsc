@@ -26,7 +26,7 @@ local band, rshift = bit.band, bit.rshift
 
 local PAGE = 1024                 -- a render target's size (Starfall: always 1024 x 1024)
 local GUTTER = 4                  -- texels of each piece's edge drawn out round it (mips don't bleed)
-local MAX_PAGES = 6               -- atlas pages = render targets (20 per owner); a repaint is done in one hook call, in place
+local MAX_PAGES = 10               -- atlas pages = render targets (20 per owner); a repaint is done in one hook call, in place
 local MAX_VERTS = 65535 - 65535 % 3
 local HOLO_MODEL = "models/hunter/blocks/cube025x025x025.mdl"
 local SLICE = 0.002               -- seconds of building a frame at most (playbook 5.2)
@@ -102,6 +102,19 @@ function Body:addTextures(src) for _ in next, NOJIT do end
     for k, t in pairs(src.head.tex or {}) do for _ in next, NOJIT do end
         if U.key(T, k) == nil then T[k] = texCopy(t, off) end
     end
+end
+-- the texture `hash` drawn from a PNG the chip made (the vinyl compositor's canvas, nfsc_png.lua): a sheet of its own,
+-- written to a temp file of a new name (GMod keeps a material per path); png = nil puts the body's own texture back
+function Body:imageTexture(hash, png, w, h) for _ in next, NOJIT do end
+    local T = self.head.tex
+    self.texOwn = self.texOwn or {}
+    if self.texOwn[hash] == nil then self.texOwn[hash] = U.key(T, hash) or false end
+    local own = self.texOwn[hash]
+    if not png then T[hash] = own or nil; return end
+    local S = self.head.sheets
+    self.images = (self.images or 0) + 1
+    S[#S + 1] = { png = png, w = w, h = h, name = string.format("nfsc_%s_img%d_%d.png", self.tag, self.images, floor(timer.systime() * 1000) % 100000000) }
+    T[hash] = { sheet = #S - 1, x = 0, y = 0, w = w, h = h, state = own and own.state or nil, direct = false }
 end
 -- the texture `hash` drawn from a source's texture `key` instead (the rim's DUMMY_WHEEL composite, 0x7C3E20 writing
 -- level 0 of the dest): keeps the dest's own render state; src = nil puts the body's own texture back
@@ -201,7 +214,11 @@ local function pieceSpec(self, texHash, c, effect) for _ in next, NOJIT do end
     local k = effect == "CARNORMALMAP" and 0.5 or 1
     local kind, ref = kindOf(t and t.state)
     local function q(x) for _ in next, NOJIT do end return floor(clamp01(x) * 255 + 0.5) end
-    local spec = { tex = h, t = t, car = car, kind = kind, ref = ref,
+    -- a texture larger than a page draws through its own material (the car shaders' lerp with t.a = 1 is r1 t.rgb: the
+    -- material's colour), unless it has alpha for the lerp to show the paint through (a generic vinyl skin): then it goes
+    -- on a page of its own, scaled to the page (CHIP DEVIATION: Starfall's render targets are 1024 x 1024)
+    local direct = t and t.direct and not (car and t.format ~= "DXT1")
+    local spec = { tex = h, t = t, car = car, kind = kind, ref = ref, direct = direct,
         fill = { q(k * col[1]), q(k * col[2]), q(k * col[3]) }, mul = { q(r1[1]), q(r1[2]), q(r1[3]) },
         col = { q(col[1]), q(col[2]), q(col[3]) }, a = q(op) }
     spec.key = table.concat({ h, t and (t.sheet .. "/" .. t.x .. "/" .. t.y) or "-", car and "c" or "m", kind, spec.fill[1], spec.fill[2], spec.fill[3], spec.mul[1], spec.mul[2],
@@ -248,7 +265,7 @@ local function skylineAdd(sky, x, y, W, H) for _ in next, NOJIT do end
 end
 local function place(self, sp) for _ in next, NOJIT do end
     local t = sp.t
-    local w, h = t.w, t.h
+    local w, h = min(t.w, PAGE), min(t.h, PAGE)              -- (a car-shader texture past a page: scaled to it)
     local gx = w + 2 * GUTTER <= PAGE and GUTTER or floor((PAGE - w) / 2)
     local gy = h + 2 * GUTTER <= PAGE and GUTTER or floor((PAGE - h) / 2)
     local W, H = w + 2 * gx, h + 2 * gy
@@ -271,7 +288,7 @@ function Body:piece(texHash, c, effect) for _ in next, NOJIT do end
     local had = self.pieces[sp.key]
     if had then return had end
     if not sp.t then return nil end                        -- no texture at all (no default either): not drawn
-    if not sp.t.direct then place(self, sp); self.dirty = true end
+    if not sp.direct then place(self, sp); self.dirty = true end
     self.pieces[sp.key] = sp
     return sp
 end
@@ -283,14 +300,18 @@ function Body:sheet(i) for _ in next, NOJIT do end
     local info = self.head.sheets[i + 1]
     local src = info.src
     local name, png
-    if src then
+    if info.png then
+        name = info.name
+        local data = info.png
+        png = function() for _ in next, NOJIT do end info.png = nil; return data end
+    elseif src then
         name = "nfsc_" .. src.tag .. "_" .. src.head.stamp .. "_" .. info.at .. ".png"
         png = function() for _ in next, NOJIT do end return sub(src.dat, src.base + info.at + 1, src.base + info.at + info.size) end
     else
         name = "nfsc_" .. self.tag .. "_" .. self.head.stamp .. "_" .. i .. ".png"
         png = function() for _ in next, NOJIT do end return self:payload(info.at, info.size) end
     end
-    local path = file.existsTemp(name) or file.writeTemp(name, png())
+    local path = (not info.name and file.existsTemp(name)) or file.writeTemp(name, png())
     local image = material.createFromImage(path, "smooth")
     S = { path = path, image = image, w = info.w, h = info.h, warm = false }
     self.sheets[i] = S
@@ -425,13 +446,13 @@ local KIND_FLAGS = { solid = F_NOCULL, test = F_NOCULL + F_ALPHATEST, blend = F_
 -- own (its image's texture, the colour as $color2)
 function Body:materialFor(sp) for _ in next, NOJIT do end
     local key
-    if sp.t.direct then key = "direct:" .. sp.key else key = sp.kind .. ":" .. sp.ref .. "#" .. sp.page end
+    if sp.direct then key = "direct:" .. sp.key else key = sp.kind .. ":" .. sp.ref .. "#" .. sp.page end
     local m = self.mats[key]
     if m then return m, key end
     m = material.create("VertexLitGeneric")
     m:setInt("$flags", KIND_FLAGS[sp.kind])
     if sp.kind == "test" then m:setFloat("$alphatestreference", sp.ref / 255) end
-    if sp.t.direct then
+    if sp.direct then
         local S = self:sheet(sp.t.sheet)
         m:setTexture("$basetexture", S.image:getTexture("$basetexture"))
         local c = sp.car and sp.mul or sp.col
@@ -476,7 +497,7 @@ local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
     local s = src.dat
     local verts = {}
     local u0, v0, us, vs = 0, 0, 1, 1
-    if not sp.t.direct then u0, v0, us, vs = sp.x / PAGE, sp.y / PAGE, sp.w / PAGE, sp.h / PAGE end
+    if not sp.direct then u0, v0, us, vs = sp.x / PAGE, sp.y / PAGE, sp.w / PAGE, sp.h / PAGE end
     local r1, r2, r3, r5, r6, r7, r9, r10, r11, t1, t2, t3 = 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0
     if R then r1, r2, r3, r5, r6, r7, r9, r10, r11, t1, t2, t3 = R[1], R[2], R[3], R[5], R[6], R[7], R[9], R[10], R[11], R[13], R[14], R[15] end
     local p = base + 1

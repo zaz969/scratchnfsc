@@ -26,7 +26,6 @@ local driverNow = nil
 -- for everyone, before anyone gets in.
 local controller = owner()
 local lastRaw = nil                 -- the newest snapshot, for clients that come later (a resting car sends none)
-local LOOK_BYTES = 1178             -- nfsc_menucl.lua encodeLook
 local lastRec = nil                 -- the customize record the driver last closed the G menu with: {look, record}
 
 local function axesToAngle(fx, fy, fz, lz, uz) for _ in next, NOJIT do end
@@ -86,7 +85,8 @@ net.receive("nfsc_hello", function(_, ply) for _ in next, NOJIT do end
     end
     if lastRec then
         net.start("nfsc_rec")
-        net.writeData(lastRec.look, LOOK_BYTES)
+        net.writeUInt(#lastRec.look, 16)
+        net.writeData(lastRec.look, #lastRec.look)
         net.writeUInt(#lastRec.rec, 16)
         net.writeData(lastRec.rec, #lastRec.rec)
         net.send(ply)
@@ -96,7 +96,8 @@ end)
 -- the G menu's record (nfsc_menucl.lua): from the driver (or the controller), kept and passed on to everyone else
 net.receive("nfsc_rec", function(_, from) for _ in next, NOJIT do end
     if from ~= driverNow and from ~= controller then return end
-    local look = net.readData(LOOK_BYTES)
+    local ln = net.readUInt(16)                             -- the look (nfsc_menucl.lua encodeLook), then the record
+    local look = net.readData(ln)
     local n = net.readUInt(16)
     local rec = net.readData(n)
     lastRec = { look = look, rec = rec }
@@ -104,7 +105,8 @@ net.receive("nfsc_rec", function(_, from) for _ in next, NOJIT do end
     for _, p in ipairs(find.allPlayers()) do for _ in next, NOJIT do end if p:isValid() and p ~= from then to[#to + 1] = p end end
     if #to == 0 then return end
     net.start("nfsc_rec")
-    net.writeData(look, LOOK_BYTES)
+    net.writeUInt(ln, 16)
+    net.writeData(look, ln)
     net.writeUInt(n, 16)
     net.writeData(rec, n)
     net.send(to)
