@@ -156,7 +156,8 @@ function M.recordOf(db, body) for _ in next, NOJIT do end
     end)
 end
 
--- ctx: {dat, body (body.json), phys (the car data), carName, record, show(record) (the preview), feSounds, onSound(i)}
+-- ctx: {dat, body (body.json), phys (the car data), carName, record, show(record) (the preview), sculptState(),
+-- feSounds, onSound(i)}
 function M.new(ctx) for _ in next, NOJIT do end
     local self = setmetatable({ ctx = ctx, mask = 0, open = true }, M)
     local S = sharedOf(ctx.dat)
@@ -180,7 +181,11 @@ function M.new(ctx) for _ in next, NOJIT do end
     -- the car preview waits until the selection has rested PREVIEW_REST s (scrolling through a list rebuilds the body once)
     page.showCar = function(rec) for _ in next, NOJIT do end self.showRec = rec; self.showAt = timer.realtime() end
     page.carLoaded = function() for _ in next, NOJIT do end return true end
-    page.sculptState = function() for _ in next, NOJIT do end return nil end           -- Autosculpt geometry is not on the chip yet (ride values kept)
+    -- the FE car's Autosculpt state (nfsc_parts.lua: the shown car's nfsc_sculpt.lua Sculpt)
+    page.sculptState = function() for _ in next, NOJIT do end return ctx.sculptState and ctx.sculptState() or nil end
+    -- after the FE copies a record's sculpt values into the shown ride (0x85EA20 with [0xB74DB2]): the morph pass runs
+    -- on the preview (index.html sculptChanged)
+    page.sculptChanged = function(rec) for _ in next, NOJIT do end self.showRec = rec; self.showAt = timer.realtime() end
     page.clock = function() for _ in next, NOJIT do end return timer.realtime() end
     page.carKey = function() for _ in next, NOJIT do end return FP.vltHash(key) end
     self.page = page
@@ -354,9 +359,10 @@ end
 
 -- ------------------------------------------------------------------ the record on the car (web/index.html showCar, applyRecordPerf)
 -- What the chip shows of a record (its "look"): the window tint (slot 0x66 -> CRI +0x408), the body paint (record +0xC0
--- entry 0 -> 0x7D2E60 -> ride +0x280), the ride height (record +0x468 -> ride +0x480) and the performance pairs (the
--- vehicle rebuilt from 0x6CD770's attributes). Body kits / rims / Autosculpt / vinyls / decals need their geometry and
--- textures on the chip (not exported yet): the record keeps them and travels whole with the look.
+-- entry 0 -> 0x7D2E60 -> ride +0x280), the ride height (record +0x468 -> ride +0x480), the performance pairs (the
+-- vehicle rebuilt from 0x6CD770's attributes), the installed part of every slot (nfsc_parts.lua: body parts, rims,
+-- decals, generic vinyl), paint entry 1 (the rim paint record) and the Autosculpt values (record +0xCC). The layered
+-- vinyls are not drawn on the chip: the record keeps them and travels whole with the look.
 -- The look needs no parts table, so every client applies it as it arrives (only the menu's user decodes the record).
 function M.lookOf(rec, phys) for _ in next, NOJIT do end
     local e = rec:paint(0)
@@ -366,23 +372,36 @@ function M.lookOf(rec, phys) for _ in next, NOJIT do end
     -- the installed part of every slot 0..0x69 (nfsc_parts.lua: the body's parts)
     L.slots = {}
     for s = 0, 0x69 do for _ in next, NOJIT do end L.slots[s] = rec:installed(s) end
+    local e1 = rec:paint(1)
+    L.paint1 = { swatch = e1.swatch or -1, group = e1.group or -1, b4 = e1.b4, b5 = e1.b5 }
+    local v = rec:sculpt()
+    L.sculpt = {}
+    for r = 0, 20 do for _ in next, NOJIT do end local t = {}; for z = 0, 10 do for _ in next, NOJIT do end t[z] = v[r][z] end; L.sculpt[r] = t end
     return L
 end
--- 244 bytes: i32 tint part, i32 swatch, i32 group, u8 b4, u8 b5, f32 ride height, 7 x (u8 level, u8 code),
--- 106 x u16 part per slot 0..0x69 (0xFFFF = none)
+-- 1178 bytes: i32 tint part, i32 swatch, i32 group, u8 b4, u8 b5, f32 ride height, 7 x (u8 level, u8 code),
+-- 106 x u16 part per slot 0..0x69 (0xFFFF = none), paint entry 1 (i32 swatch, i32 group, u8 b4, u8 b5),
+-- 21 x 11 f32 Autosculpt values
 local NONE = 0xFFFF
 function M.encodeLook(L) for _ in next, NOJIT do end
     local o = { i32(L.tint), i32(L.swatch), i32(L.group), u8(L.b4), u8(L.b5), fl(L.h468) }
     for t = 0, 6 do for _ in next, NOJIT do end o[#o + 1] = u8(L.pairs[t][1]); o[#o + 1] = u8(L.pairs[t][2]) end
     for s = 0, 0x69 do for _ in next, NOJIT do end local p = L.slots and L.slots[s]; o[#o + 1] = u16(p or NONE) end
+    local e = L.paint1 or { swatch = -1, group = -1, b4 = 0, b5 = 0 }
+    o[#o + 1] = i32(e.swatch); o[#o + 1] = i32(e.group); o[#o + 1] = u8(e.b4); o[#o + 1] = u8(e.b5)
+    for r = 0, 20 do for _ in next, NOJIT do end for z = 0, 10 do for _ in next, NOJIT do end o[#o + 1] = fl(L.sculpt and L.sculpt[r][z] or 0) end end
     return table.concat(o)
 end
-M.LOOK_BYTES = 244
+M.LOOK_BYTES = 1178
 function M.decodeLook(s) for _ in next, NOJIT do end
     local L = { tint = U.i32(s, 0), swatch = U.i32(s, 4), group = U.i32(s, 8), b4 = string.byte(s, 13), b5 = string.byte(s, 14),
         h468 = U.rf32(s, 14), pairs = {}, slots = {} }
     for t = 0, 6 do for _ in next, NOJIT do end L.pairs[t] = { string.byte(s, 19 + 2 * t), string.byte(s, 20 + 2 * t) } end
     for k = 0, 0x69 do for _ in next, NOJIT do end local p = U.u16(s, 32 + 2 * k); if p ~= NONE then L.slots[k] = p end end
+    L.paint1 = { swatch = U.i32(s, 244), group = U.i32(s, 248), b4 = string.byte(s, 253), b5 = string.byte(s, 254) }
+    L.sculpt = {}
+    local o = 254
+    for r = 0, 20 do for _ in next, NOJIT do end local t = {}; for z = 0, 10 do for _ in next, NOJIT do end t[z] = U.rf32(s, o); o = o + 4 end; L.sculpt[r] = t end
     return L
 end
 -- the look onto the body (body.json of the chip body): returns colours changed, ride height changed

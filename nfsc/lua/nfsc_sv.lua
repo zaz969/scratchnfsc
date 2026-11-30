@@ -26,7 +26,7 @@ local driverNow = nil
 -- for everyone, before anyone gets in.
 local controller = owner()
 local lastRaw = nil                 -- the newest snapshot, for clients that come later (a resting car sends none)
-local LOOK_BYTES = 244              -- nfsc_menucl.lua encodeLook
+local LOOK_BYTES = 1178             -- nfsc_menucl.lua encodeLook
 local lastRec = nil                 -- the customize record the driver last closed the G menu with: {look, record}
 
 local function axesToAngle(fx, fy, fz, lz, uz) for _ in next, NOJIT do end
