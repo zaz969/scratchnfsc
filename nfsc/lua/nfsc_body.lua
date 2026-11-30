@@ -63,6 +63,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.sets = {}                                         -- built mesh sets by signature
     self.holos = {}
     self.meshes = {}
+    self.meshRef = {}                                      -- mesh -> sets using it (Autosculpt rebuilds share meshes)
     self.dirty = false                                     -- pieces placed since the last paint
     self.dead = false
     return self
@@ -561,6 +562,7 @@ local function makeMeshes(self, list, out) for _ in next, NOJIT do end
         if #part >= 3 then
             local m = mesh.createFromTable(part, true)
             self.meshes[#self.meshes + 1] = m
+            self.meshRef[m] = 1
             out[#out + 1] = m
         end
         coroutine.yield()
@@ -609,36 +611,73 @@ end
 
 -- the coroutine body: every non-moving entry merged into groups in the body pivot's frame (Md), every moving entry
 -- (wheels, brakes) its own groups in model space, placed by render matrix each frame
-function Body:buildSet(list, Md) for _ in next, NOJIT do end
-    local set = { groups = {}, moving = {}, holos = {} }
+-- old: the shown set of the same draw list (an Autosculpt change): its groups no morphable draw and no moved entry
+-- feeds keep their meshes (shared, refcounted); only the rest is rebuilt
+local function sameR(a, b) for _ in next, NOJIT do end
+    if a == b then return true end
+    if not a or not b then return false end
+    for i = 1, 16 do for _ in next, NOJIT do end if a[i] ~= b[i] then return false end end
+    return true
+end
+function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
+    local set = { groups = {}, moving = {}, holos = {}, baseSig = signature(list), R = {} }
     for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end self:sheet(i); coroutine.yield() end   -- temp files written here, not in a render hook
     local Mi = invRigid(Md)
+    local plan, dirtyG, n = {}, {}, 0
     for _, e in ipairs(list) do for _ in next, NOJIT do end
         local md = e.model ~= "DEBUG_LOD_CUBE" and U.key(self.body.models, e.model) or nil
         if md then
+            n = n + 1
             local moving = e.wheel ~= nil
             local R = (not moving) and mmulRaw(e.matrix, Mi) or nil
-            local holder = set.groups
+            set.R[n] = R
+            local moved = not (old and sameR(R, old.R[n]))
+            local holder, hk = set.groups, "G"
             if moving then
                 local k = movingKey(e)
                 set.moving[k] = set.moving[k] or { groups = {} }
-                holder = set.moving[k].groups
+                holder, hk = set.moving[k].groups, k
             end
             for _, d in ipairs(md.draws) do for _ in next, NOJIT do end
+                local morph = d.prov and d.group and "|m" or ""   -- morphable draws in their own groups
                 for _, P in ipairs(drawPieces(self, e, md, d)) do for _ in next, NOJIT do end
                     local _, mkey = self:materialFor(P.sp)
                     local lk = P.light and (P.light.bit .. ":" .. P.light.state) or "-"
-                    local g = groupAdd(holder, mkey .. "|" .. lk, mkey, P.light, P.sp.kind)
-                    addDraw(self, g.list, d, P.sp, R)
+                    local gk = mkey .. "|" .. lk .. morph
+                    local g = groupAdd(holder, gk, mkey, P.light, P.sp.kind)
+                    g.hk, g.gk = hk, gk
+                    if morph ~= "" or moved then dirtyG[g] = true end
+                    plan[#plan + 1] = { g, d, P.sp, R }
                 end
             end
         end
         coroutine.yield()
     end
+    -- the old set's group for g, when its meshes are all still alive
+    local function oldOf(g) for _ in next, NOJIT do end
+        if not old or dirtyG[g] then return nil end
+        local og
+        if g.hk == "G" then og = old.groups[g.gk] else og = old.moving[g.hk] and old.moving[g.hk].groups[g.gk] end
+        if not og or not og.meshes or #og.meshes == 0 then return nil end
+        for _, m in ipairs(og.meshes) do for _ in next, NOJIT do end if not self.meshRef[m] then return nil end end
+        return og
+    end
+    local keep = {}
+    for _, gs in ipairs({ set.groups }) do for _ in next, NOJIT do end for _, g in pairs(gs) do for _ in next, NOJIT do end keep[g] = oldOf(g) end end
+    for _, mv in pairs(set.moving) do for _ in next, NOJIT do end for _, g in pairs(mv.groups) do for _ in next, NOJIT do end keep[g] = oldOf(g) end end
+    for _, it in ipairs(plan) do for _ in next, NOJIT do end
+        if not keep[it[1]] then addDraw(self, it[1].list, it[2], it[3], it[4]) end
+    end
     local function finish(groups) for _ in next, NOJIT do end
         for _, g in pairs(groups) do for _ in next, NOJIT do end
             g.meshes = {}
-            makeMeshes(self, g.list, g.meshes)
+            local og = keep[g]
+            if og and oldOf(g) then
+                for i, m in ipairs(og.meshes) do for _ in next, NOJIT do end g.meshes[i] = m; self.meshRef[m] = self.meshRef[m] + 1 end
+            else
+                if og then for _, it in ipairs(plan) do for _ in next, NOJIT do end if it[1] == g then addDraw(self, g.list, it[2], it[3], it[4]) end end end
+                makeMeshes(self, g.list, g.meshes)
+            end
             g.list = nil
         end
     end
@@ -692,7 +731,9 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
     local set = self.sets[sig]
     if not set and not self.thread then
         local L, M = list, Md
-        self.thread = coroutine.create(function() for _ in next, NOJIT do end self.sets[sig] = self:buildSet(L, M) end)
+        local cur = self.current
+        local old = cur and cur ~= self.retired and not self.dirty and cur.baseSig == signature(list) and cur or nil
+        self.thread = coroutine.create(function() for _ in next, NOJIT do end self.sets[sig] = self:buildSet(L, M, old) end)
     end
     if self.thread then
         local from = timer.systime()
@@ -774,8 +815,12 @@ freeSet = function(self, set) for _ in next, NOJIT do end
     if set.shown then self:dropHolos(set) end
     local function free(g) for _ in next, NOJIT do end
         for _, m in ipairs(g.meshes or {}) do for _ in next, NOJIT do end
-            m:destroy()
-            for k = #self.meshes, 1, -1 do for _ in next, NOJIT do end if self.meshes[k] == m then table.remove(self.meshes, k); break end end
+            local c = (self.meshRef[m] or 1) - 1
+            if c > 0 then self.meshRef[m] = c else
+                self.meshRef[m] = nil
+                m:destroy()
+                for k = #self.meshes, 1, -1 do for _ in next, NOJIT do end if self.meshes[k] == m then table.remove(self.meshes, k); break end end
+            end
         end
         g.meshes = {}
     end
@@ -823,7 +868,7 @@ function Body:destroy() for _ in next, NOJIT do end
     for _, m in pairs(self.mats) do for _ in next, NOJIT do end m:destroy() end
     if self.copy then self.copy:destroy() end
     for _, name in pairs(self.rt[1]) do for _ in next, NOJIT do end pcall(render.destroyRenderTarget, name) end
-    self.holos, self.meshes, self.mats, self.sets, self.current = {}, {}, {}, {}, nil
+    self.holos, self.meshes, self.mats, self.sets, self.current, self.meshRef = {}, {}, {}, {}, nil, {}
 end
 
 return Body

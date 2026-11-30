@@ -202,6 +202,8 @@ function M.recordOf(db, body, presetLayers) for _ in next, NOJIT do end
     end)
 end
 
+local PREVIEW_REST, PREVIEW_LOAD = 0.25, 0.8
+local SCULPT_REST = 0.06                -- a sculpt value change (no download): its shorter rest
 -- ctx: {dat, body (body.json), phys (the car data), carName, record, show(record, edit) (the preview), sculptState(),
 -- presetLayers (vinyl/<car>.json preset_layers), feSounds, onSound(i), cars ({names, current}: the car list),
 -- introPlayed (reopened after a car change: no intro sound)}
@@ -243,7 +245,9 @@ function M.new(ctx) for _ in next, NOJIT do end
     page.sculptState = function() for _ in next, NOJIT do end return ctx.sculptState and ctx.sculptState() or nil end
     -- after the FE copies a record's sculpt values into the shown ride (0x85EA20 with [0xB74DB2]): the morph pass runs
     -- on the preview (index.html sculptChanged)
-    page.sculptChanged = function(rec) for _ in next, NOJIT do end self.showRec, self.showEdit = rec, self.showEdit; self.showAt = timer.realtime() end
+    page.sculptChanged = function(rec) for _ in next, NOJIT do end                     -- values only (no download): a shorter rest
+        self.showRec, self.showEdit = rec, self.showEdit; self.showAt = timer.realtime() - PREVIEW_REST + SCULPT_REST
+    end
     page.clock = function() for _ in next, NOJIT do end return timer.realtime() end
     page.carKey = function() for _ in next, NOJIT do end return FP.vltHash(key) end
     self.page = page
@@ -298,7 +302,6 @@ function M:wheel(d) for _ in next, NOJIT do end self.wheelAcc = self.wheelAcc + 
 -- between the last two FE frames, so it moves smoothly at any rate.
 local FE_RATES = { { 0.5, 1 / 60 }, { 0.65, 1 / 30 }, { 0.8, 1 / 20 } }
 local FE_SLOW, FE_MAX_DT = 1 / 10, 0.1
-local PREVIEW_REST, PREVIEW_LOAD = 0.25, 0.8
 local PREFETCH_EVERY, PREFETCH_LOAD, PREFETCH_BYTES = 0, 0.45, 64 * 1024   -- a frame, under this load, per frame
 local function feStep(load) for _ in next, NOJIT do end
     for _, r in ipairs(FE_RATES) do for _ in next, NOJIT do end if load < r[1] then return r[2] end end
