@@ -1,0 +1,117 @@
+--@name NFSC util
+--@shared
+NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over)
+-- Shared helpers for the NFSC chip modules: binary32 rounding (JS Math.fround), integer ops as JS does them
+-- (Math.trunc, Math.imul, >>, >>>), float bit patterns, byte readers over Lua strings (the exported .bin files) and
+-- the JSON key rule of Starfall (json.decode turns an all-digit key into a number: playbook 5.7).
+
+local floor, frexp, ldexp, huge = math.floor, math.frexp, math.ldexp, math.huge
+local band, tobit = bit.band, bit.tobit
+local byte, sub, find = string.byte, string.sub, string.find
+
+local U = {}
+
+-- binary32 rounding: nearest, ties to even; subnormals at 2^-149; past FLT_MAX's rounding range -> inf
+local F32_LIMIT = 3.4028235677973366e38
+function U.f32(x) for _ in next, NOJIT do end
+    if x == 0 or x ~= x or x == huge or x == -huge then return x end
+    local m, e = frexp(x)
+    local q
+    if e >= -125 then q = ldexp(m, 24) else q = ldexp(x, 149) end
+    local r = floor(q)
+    local d = q - r
+    if d > 0.5 or (d == 0.5 and r % 2 == 1) then r = r + 1 end
+    local v
+    if e >= -125 then v = ldexp(r, e - 24) else v = ldexp(r, -149) end
+    if v >= F32_LIMIT then return huge elseif v <= -F32_LIMIT then return -huge end
+    return v
+end
+function U.trunc(x) for _ in next, NOJIT do end if x >= 0 then return floor(x) end return -floor(-x) end
+-- JS Math.imul: the low 32 bits of the product, signed
+function U.imul(a, b) for _ in next, NOJIT do end
+    local au, bu = tobit(a) % 4294967296, tobit(b) % 4294967296
+    local lo = (au % 65536) * bu
+    local hi = floor(au / 65536) * (bu % 65536)
+    return tobit((lo + hi * 65536) % 4294967296)
+end
+-- JS x >>> 0
+function U.u32(x) for _ in next, NOJIT do end return tobit(x) % 4294967296 end
+
+-- a binary32 from its bit pattern (unsigned 32-bit number)
+function U.bitsF32(u) for _ in next, NOJIT do end
+    u = u % 4294967296
+    local s = u >= 2147483648 and -1 or 1
+    local e = floor(u / 8388608) % 256
+    local m = u % 8388608
+    if e == 255 then if m == 0 then return s * huge end return 0 / 0 end
+    if e == 0 then return s * ldexp(m, -149) end
+    return s * ldexp(m + 8388608, e - 150)
+end
+-- the bit pattern (unsigned) of a value rounded to binary32
+function U.f32Bits(x) for _ in next, NOJIT do end
+    x = U.f32(x)
+    if x ~= x then return 0x7FC00000 end
+    local s = 0
+    if x < 0 or (x == 0 and 1 / x < 0) then s = 2147483648; x = -x end
+    if x == huge then return s + 0x7F800000 end
+    if x == 0 then return s end
+    local m, e = frexp(x)                                  -- x = m 2^e, m in [0.5, 1)
+    if e <= -126 then return s + floor(ldexp(x, 149) + 0.5) end
+    return s + (e + 126) * 8388608 + floor(ldexp(m, 24) - 8388608 + 0.5)
+end
+
+-- ------------------------------------------------------------- bytes
+-- a hex string ("0a1b...") as a binary string
+function U.hexBytes(h) for _ in next, NOJIT do end
+    local t = {}
+    for i = 1, #h, 2 do for _ in next, NOJIT do end t[#t + 1] = string.char(tonumber(sub(h, i, i + 1), 16)) end
+    return table.concat(t)
+end
+-- little-endian readers over a binary string; o is a 0-based byte offset (the game's / the exporter's)
+function U.u8(s, o) for _ in next, NOJIT do end return byte(s, o + 1) end
+function U.u16(s, o) for _ in next, NOJIT do end local a, b = byte(s, o + 1, o + 2); return a + b * 256 end
+function U.i16(s, o) for _ in next, NOJIT do end local v = U.u16(s, o); if v >= 32768 then return v - 65536 end return v end
+function U.u32le(s, o) for _ in next, NOJIT do end local a, b, c, d = byte(s, o + 1, o + 4); return a + b * 256 + c * 65536 + d * 16777216 end
+function U.i32(s, o) for _ in next, NOJIT do end local v = U.u32le(s, o); if v >= 2147483648 then return v - 4294967296 end return v end
+function U.rf32(s, o) for _ in next, NOJIT do end return U.bitsF32(U.u32le(s, o)) end
+
+-- ------------------------------------------------------------- data
+-- t[key] for an exported key that may be all digits: Starfall's json.decode makes those numbers (lupa / the mock
+-- keep strings), so both are looked up
+-- the JS's `v | 0`: truncate, then wrap to int32 (LuaJIT's bit.tobit alone rounds to nearest); NaN / infinities give 0
+function U.toi32(v) for _ in next, NOJIT do end
+    if v ~= v or v == math.huge or v == -math.huge then return 0 end
+    return bit.tobit(U.trunc(v))
+end
+function U.key(t, k) for _ in next, NOJIT do end
+    local v = t[k]
+    if v == nil and type(k) == "string" and find(k, "^%d+$") then v = t[tonumber(k)] end
+    return v
+end
+-- a table tools/export_chip_fe.py split for GMod's json.decode breadth limit ({__chunks = {part, ...}}) joined back:
+-- list parts appended in order, object parts merged; anything else returned as it is
+function U.unchunk(v) for _ in next, NOJIT do end
+    if type(v) ~= "table" or v.__chunks == nil then return v end
+    local C, out = v.__chunks, {}
+    if C[1] ~= nil and C[1][1] ~= nil then
+        local n = 0
+        for _, c in ipairs(C) do for _ in next, NOJIT do end for _, x in ipairs(c) do for _ in next, NOJIT do end n = n + 1; out[n] = x end end
+    else
+        for _, c in ipairs(C) do for _ in next, NOJIT do end for k, x in pairs(c) do for _ in next, NOJIT do end out[k] = x end end
+    end
+    return out
+end
+-- U.unchunk on every field of t (in place); returns t
+function U.unchunkFields(t) for _ in next, NOJIT do end
+    for k, v in pairs(t) do for _ in next, NOJIT do end if type(v) == "table" and v.__chunks ~= nil then t[k] = U.unchunk(v) end end
+    return t
+end
+function U.deepCopy(v) for _ in next, NOJIT do end
+    if type(v) ~= "table" then return v end
+    local o = {}
+    for k, x in pairs(v) do for _ in next, NOJIT do end o[k] = U.deepCopy(x) end
+    return o
+end
+function U.clamp(x, lo, hi) for _ in next, NOJIT do end if x < lo then return lo elseif x > hi then return hi end return x end
+
+return U

@@ -1,0 +1,779 @@
+--@name NFSC client
+--@client
+NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over)
+-- The chip's client part (playbook Phase 3): every client loads the car's files, draws its own copy of the car and,
+-- when it is the driver's, runs the physics.
+--  - Physics on the driver's client only (server-side physics cost the server and jittered for watchers): the game's
+--    fixed 1/60 step (0x761150) fed by its frame timer (0x6B4CB0) on the frame time, a snapshot every 2 steps.
+--  - Everyone else draws the car about INTERP seconds behind the snapshots, through a proxy car: a Car of the same
+--    data that is never stepped, whose fields the snapshots fill; the render state (nfsc_render.lua) and the car draw
+--    (nfsc_draw.lua) read it as they read the driver's.
+--  - The driver and riders see through the game's chase camera (nfsc_camera.lua) in calcview.
+-- Frames: physics (x right, y up, z forward, metres) -> the game's W (x forward, y left, z up) = Source's axes;
+-- world = origin + W * UNITS. The ground: Source's world by traces (DEVIATION from the game's 0x817090, CONFIG.GROUND).
+
+return function(CONFIG) for _ in next, NOJIT do end
+local U = require("nfsc_util.lua")
+local NFSC = require("nfsc_chassis.lua")
+local CAM = require("nfsc_camera.lua")
+local R = require("nfsc_render.lua")
+local DR = require("nfsc_draw.lua")
+local Body = require("nfsc_body.lua")
+local HudCl = require("nfsc_hudcl.lua")
+local Menu = require("nfsc_menucl.lua")
+local CUST = require("nfsc_custom.lua")
+local Sound = require("nfsc_sound.lua")
+local PERF = require("nfsc_perf.lua")
+
+local f32, trunc = U.f32, U.trunc
+local sqrt, abs, floor, atan2, atan = math.sqrt, math.abs, math.floor, math.atan2, math.atan
+local UNITS = CONFIG.UNITS
+local RAD_DEG = 180 / math.pi
+local INTERP = 0.083            -- seconds behind the newest snapshot that the watchers draw (playbook Phase 3)
+local SNAP_EVERY = 2            -- sim steps per snapshot
+local TRIES, TRY_AFTER = 3, 5   -- downloads (playbook 5.1)
+
+local me = player()
+local state = {
+    car = nil, origin = nil, driver = nil, seats = {}, data = nil, dat = nil, phys = nil,
+    sim = nil, timer = nil, proxy = nil, rend = nil, info = nil, body = nil, pivot = nil, cam = nil,
+    snaps = {}, stepCount = 0, simTime = 0, failed = {}, fetching = {}, arrived = {},
+}
+
+local function say(msg) for _ in next, NOJIT do end print("NFSC: " .. msg) end
+if NFSC_MOCK then NFSC_MOCK.state = state end               -- the offline mock's scenarios (tools/sf_mock.py) only
+
+-- ------------------------------------------------------------------ frames
+local function toW(v) for _ in next, NOJIT do end return { v[3], -v[1], v[2] } end                -- physics -> W (0x484C10 / 0x46E340)
+local function fromW(w) for _ in next, NOJIT do end return { -w[2], w[3], w[1] } end
+local function worldOf(w) for _ in next, NOJIT do end local o = state.origin; return Vector(o[1] + w[1] * UNITS, o[2] + w[2] * UNITS, o[3] + w[3] * UNITS) end
+-- Source's angles from axes: forward, left z, up z (MatrixAngles; playbook 5.10)
+local function axesToAngle(fx, fy, fz, lz, uz) for _ in next, NOJIT do end
+    return Angle(atan2(-fz, sqrt(fx * fx + fy * fy)) * RAD_DEG, atan2(fy, fx) * RAD_DEG, atan2(lz, uz) * RAD_DEG)
+end
+
+-- ------------------------------------------------------------------ the ground under a point (Source's world)
+-- DEVIATION: the game queries its world collision (0x817090); the chip traces Source's world straight down (MASK_SOLID,
+-- players and NPCs skipped: playbook Phase 8) and returns the hit plane as the physics reads it: n (physics frame) and
+-- d = n . (hit - p), the signed height of the ground above p. Nothing under it: a plane far below.
+local filterIdx = {}                                       -- entity indices from the server (the chip, the seats)
+local function traceFilter(e) for _ in next, NOJIT do end
+    if not e or not e:isValid() then return false end
+    if filterIdx[e:entIndex()] then return false end
+    if e:isPlayer() or e:isNPC() or e:isVehicle() then return false end
+    return true
+end
+local TraceGround = {}
+TraceGround.__index = TraceGround
+function TraceGround:query(p) for _ in next, NOJIT do end
+    if CONFIG.GROUND == "flat" then return { n = { 0, 1, 0 }, d = 0 - p[2] } end
+    local w = toW(p)
+    local from = worldOf({ w[1], w[2], w[3] + 1.0 })
+    local to = worldOf({ w[1], w[2], w[3] - 6.0 })
+    local tr = trace.line(from, to, traceFilter, MASK.SOLID)
+    if not tr or not tr.Hit or tr.StartSolid then return { n = { 0, 1, 0 }, d = -100 } end
+    local N = tr.HitNormal
+    local n = fromW({ N[1], N[2], N[3] })
+    local H = tr.HitPos
+    local o = state.origin
+    local hw = { (H[1] - o[1]) / UNITS, (H[2] - o[2]) / UNITS, (H[3] - o[3]) / UNITS }
+    local hp = fromW(hw)
+    return { n = n, d = n[1] * (hp[1] - p[1]) + n[2] * (hp[2] - p[2]) + n[3] * (hp[3] - p[3]) }
+end
+local ground = setmetatable({}, TraceGround)
+-- W point -> ground height (W z), for the camera's 0x483440 clamp
+local function groundW(posW) for _ in next, NOJIT do end
+    if CONFIG.GROUND == "flat" then return 0 end
+    local tr = trace.line(worldOf({ posW[1], posW[2], posW[3] + 1 }), worldOf({ posW[1], posW[2], posW[3] - 50 }), traceFilter, MASK.SOLID)
+    if not tr or not tr.Hit then return -1000 end
+    return (tr.HitPos[3] - state.origin[3]) / UNITS
+end
+
+-- ------------------------------------------------------------------ downloads and local files (playbook 5.1)
+-- The chip owner reads data/sf_filedata/nfsc/<file>; everyone else downloads CONFIG.BASE .. <file>.
+local function fetch(key, url, done) for _ in next, NOJIT do end
+    if state.fetching[key] or (state.failed[key] or 0) >= TRIES or not http.canRequest() then return end
+    if not hasPermission("http.get", url) then return end
+    state.fetching[key] = true
+    local ok = pcall(http.get, url, function(body, _, _, code) for _ in next, NOJIT do end
+        state.fetching[key] = nil
+        if code == 200 then done(body)
+        else state.failed[key] = (state.failed[key] or 0) + 1; say(key .. " didn't download: " .. tostring(code)) end
+    end, function(reason) for _ in next, NOJIT do end
+        state.fetching[key] = nil
+        state.failed[key] = (state.failed[key] or 0) + 1
+        say(key .. " didn't download: " .. tostring(reason))
+    end)
+    if not ok then state.fetching[key] = nil; state.failed[key] = TRIES end
+end
+local function want(file_) for _ in next, NOJIT do end
+    local got = state.arrived[file_]
+    if got then return got end
+    if me == owner() then
+        local s = file.read("nfsc/" .. file_)
+        if s then state.arrived[file_] = s; return s end
+    end
+    fetch(file_, CONFIG.BASE .. file_, function(b) for _ in next, NOJIT do end state.arrived[file_] = b end)
+    if (state.failed[file_] or 0) >= TRIES then error(file_ .. " didn't load (put it in data/sf_filedata/nfsc/ or check CONFIG.BASE)") end
+    return nil
+end
+
+-- ------------------------------------------------------------------ snapshots
+-- 78 bytes: sim time f32, position 3 x f32 (physics, metres), orientation quaternion 4 x int16 (/32767), velocity
+-- 3 x int16 (/100 m/s), per wheel comp int16 (/50000 m), wheel speed int16 (/50 rad/s), lateral speed int16
+-- (/500 m/s), slip int16 (/200 m/s); Ackermann angles 2 x int16 (/10000 rad); display rpm u16; throttle, boost
+-- (+1)/2, nitrous multiplier - 1, nitrous on, nitrous amount, brake, handbrake as u8 (/255); steer s8 (/127); gear
+-- u8; grounded wheels u8.
+local function q16(x, k) for _ in next, NOJIT do end local v = floor(x * k + 0.5); if v > 32767 then v = 32767 elseif v < -32767 then v = -32767 end return v end
+local function q8(x) for _ in next, NOJIT do end local v = floor(x * 255 + 0.5); if v > 255 then v = 255 elseif v < 0 then v = 0 end return v end
+local function writeSnap(c, t) for _ in next, NOJIT do end
+    local b, e = c.body, c.engine
+    net.writeFloat(t)
+    net.writeFloat(b.pos[1]); net.writeFloat(b.pos[2]); net.writeFloat(b.pos[3])
+    for i = 1, 4 do for _ in next, NOJIT do end net.writeInt(q16(b.q[i], 32767), 16) end
+    for i = 1, 3 do for _ in next, NOJIT do end net.writeInt(q16(b.vel[i], 100), 16) end
+    for i = 1, 4 do for _ in next, NOJIT do end
+        local w = c.wheels[i]
+        net.writeInt(q16(w.comp, 50000), 16); net.writeInt(q16(c:wSpeed(i - 1), 50), 16)
+        net.writeInt(q16(w.vLat, 500), 16); net.writeInt(q16(w.slip, 200), 16)
+    end
+    net.writeInt(q16(c.ackL or 0, 10000), 16); net.writeInt(q16(c.ackR or 0, 10000), 16)
+    net.writeUInt(U.clamp(floor(e.rpmDisp + 0.5), 0, 65535), 16)
+    net.writeUInt(q8(e.throttle), 8); net.writeUInt(q8((e.boost + 1) * 0.5), 8); net.writeUInt(q8(e.nosMult - 1), 8)
+    net.writeUInt(q8(e.nosOn), 8); net.writeUInt(q8(e.nosAmount), 8)
+    net.writeUInt(q8(c.inp.brake), 8); net.writeUInt(q8(c.inp.handbrake), 8)
+    net.writeInt(U.clamp(floor(c.inp.steer * 127 + 0.5), -127, 127), 8)
+    net.writeUInt(e.gear, 8); net.writeUInt(c.wasGrounded, 8)
+end
+local SNAP_BYTES = 78
+local function readSnap() for _ in next, NOJIT do end
+    local s = { t = net.readFloat(), pos = { net.readFloat(), net.readFloat(), net.readFloat() }, q = {}, vel = {}, w = {} }
+    for i = 1, 4 do for _ in next, NOJIT do end s.q[i] = net.readInt(16) / 32767 end
+    for i = 1, 3 do for _ in next, NOJIT do end s.vel[i] = net.readInt(16) / 100 end
+    for i = 1, 4 do for _ in next, NOJIT do end s.w[i] = { comp = net.readInt(16) / 50000, spin = net.readInt(16) / 50, vLat = net.readInt(16) / 500, slip = net.readInt(16) / 200 } end
+    s.ackL, s.ackR = net.readInt(16) / 10000, net.readInt(16) / 10000
+    s.rpm = net.readUInt(16)
+    s.throttle = net.readUInt(8) / 255; s.boost = net.readUInt(8) / 255 * 2 - 1; s.nosMult = net.readUInt(8) / 255 + 1
+    s.nosOn = net.readUInt(8) / 255; s.nosAmount = net.readUInt(8) / 255
+    s.brake = net.readUInt(8) / 255; s.handbrake = net.readUInt(8) / 255; s.steer = net.readInt(8) / 127
+    s.gear = net.readUInt(8); s.grounded = net.readUInt(8)
+    return s
+end
+
+-- the proxy car takes a snapshot pair's blend (a, b, t in [0, 1])
+local function lerp(a, b, t) for _ in next, NOJIT do end return a + (b - a) * t end
+local function applySnap(c, a, b, t) for _ in next, NOJIT do end
+    local B = c.body
+    B.pos = { lerp(a.pos[1], b.pos[1], t), lerp(a.pos[2], b.pos[2], t), lerp(a.pos[3], b.pos[3], t) }
+    -- nlerp of the quaternions (the shorter way round)
+    local d = a.q[1] * b.q[1] + a.q[2] * b.q[2] + a.q[3] * b.q[3] + a.q[4] * b.q[4]
+    local sg = d < 0 and -1 or 1
+    local q = {}
+    for i = 1, 4 do for _ in next, NOJIT do end q[i] = lerp(a.q[i], sg * b.q[i], t) end
+    local n = sqrt(q[1] * q[1] + q[2] * q[2] + q[3] * q[3] + q[4] * q[4])
+    for i = 1, 4 do for _ in next, NOJIT do end q[i] = q[i] / n end
+    B.q = q
+    B.M = NFSC.quatToRows(q)
+    B.vel = { lerp(a.vel[1], b.vel[1], t), lerp(a.vel[2], b.vel[2], t), lerp(a.vel[3], b.vel[3], t) }
+    for i = 1, 4 do for _ in next, NOJIT do end
+        local W, wa, wb = c.wheels[i], a.w[i], b.w[i]
+        W.comp = lerp(wa.comp, wb.comp, t)
+        -- wSpeed (vf50) returns w for a wheel that isn't locked and isn't in full traction
+        W.w = lerp(wa.spin, wb.spin, t); W.locked = false; W.traction = 0
+        W.vLat = lerp(wa.vLat, wb.vLat, t); W.slip = lerp(wa.slip, wb.slip, t)
+    end
+    c.ackL, c.ackR = lerp(a.ackL, b.ackL, t), lerp(a.ackR, b.ackR, t)
+    local e = c.engine
+    e.rpmDisp = lerp(a.rpm, b.rpm, t); e.throttle = lerp(a.throttle, b.throttle, t)
+    e.boost = lerp(a.boost, b.boost, t); e.nosMult = lerp(a.nosMult, b.nosMult, t)
+    e.nosOn = t < 0.5 and a.nosOn or b.nosOn; e.nosAmount = lerp(a.nosAmount, b.nosAmount, t)
+    e.gear = t < 0.5 and a.gear or b.gear
+    c.inp.brake = lerp(a.brake, b.brake, t); c.inp.handbrake = lerp(a.handbrake, b.handbrake, t); c.inp.steer = lerp(a.steer, b.steer, t)
+    c.wasGrounded = t < 0.5 and a.grounded or b.grounded
+    -- PVehicle +0x130 / +0x124 (0x6C0A60) for the camera: from the velocity as the game computes them
+    local vb = { B.vel[1] * B.M[1][1] + B.vel[2] * B.M[1][2] + B.vel[3] * B.M[1][3], 0, B.vel[1] * B.M[3][1] + B.vel[2] * B.M[3][2] + B.vel[3] * B.M[3][3] }
+    c.pvSlip = NFSC.angTurns(vb[1], abs(vb[3]))
+    c.pvSpeed = sqrt(B.vel[1] * B.vel[1] + B.vel[2] * B.vel[2] + B.vel[3] * B.vel[3])
+end
+
+local function keepSnap(s) for _ in next, NOJIT do end
+    local L = state.snaps
+    if #L > 0 and s.t <= L[#L].t then return end           -- late or repeated (unreliable sends)
+    L[#L + 1] = s
+    while #L > 16 do for _ in next, NOJIT do end table.remove(L, 1) end
+end
+net.receive("nfsc_snap", function() for _ in next, NOJIT do end
+    local s = readSnap()
+    s.at = timer.realtime()
+    keepSnap(s)
+end)
+
+-- ------------------------------------------------------------------ setup and who drives
+net.receive("nfsc_setup", function() for _ in next, NOJIT do end
+    state.car = net.readString()
+    local o = net.readVector()
+    state.origin = { o[1], o[2], o[3] }
+    filterIdx = {}
+    for _ = 1, net.readUInt(8) do for _ in next, NOJIT do end filterIdx[net.readUInt(16)] = true end
+end)
+net.receive("nfsc_driver", function() for _ in next, NOJIT do end
+    state.driver = net.readBool() and net.readEntity() or nil
+    state.controller = net.readBool() and net.readEntity() or nil
+    state.seats = {}
+    for _ = 1, net.readUInt(8) do for _ in next, NOJIT do end local i = net.readUInt(16); state.seats[#state.seats + 1] = i; filterIdx[i] = true end
+end)
+local function riding() for _ in next, NOJIT do end
+    local v = me:inVehicle() and me:getVehicle()
+    if not v or not v:isValid() then return false end
+    local i = v:entIndex()
+    for _, s in ipairs(state.seats) do for _ in next, NOJIT do end if s == i then return true end end
+    return false
+end
+local function driving() for _ in next, NOJIT do end return state.driver == me and riding() end
+-- this client runs the physics: it drives, or drove last and nobody else drives since
+local function controlling() for _ in next, NOJIT do end return state.controller == me end
+
+-- ------------------------------------------------------------------ the car's objects
+local function makeCar() for _ in next, NOJIT do end
+    local data = state.phys
+    state.timer = NFSC.FrameTimer.new(data.exe.consts)
+    state.proxy = NFSC.Car.new(data, { ground = ground })
+    state.rend = R.CarRender.new(data, state.proxy)
+    state.info = DR.CarDrawInfo.new(state.body.body, data, { game = 6, allZones = CONFIG.ALL_WHEELS, fixedLod = true })
+    state.pivot = holograms.create(worldOf({ 0, 0, 0 }), Angle(), "models/hunter/blocks/cube025x025x025.mdl")
+    state.pivot:setNoDraw(true)
+end
+local function drawInfo() for _ in next, NOJIT do end return DR.CarDrawInfo.new(state.body.body, state.phys, { game = 6, allZones = CONFIG.ALL_WHEELS, fixedLod = true }) end
+
+-- ------------------------------------------------------------------ sound (nfsc_sound.lua)
+-- every client hears the car it draws: the driver and riders in 2D through the chase camera, everyone else in 3D at
+-- the car within the fade distance. It needs bass (files and 2D: the HUD connection); without it the car is silent.
+local function soundOK() for _ in next, NOJIT do end
+    return hasPermission("bass.loadFile") and hasPermission("file.writeTemp")
+end
+state.snd = Sound.new({ want = function(f) for _ in next, NOJIT do end local ok, s = pcall(want, f); if ok then return s end return nil end, say = say })
+local function levelsOf() for _ in next, NOJIT do end
+    local up = state.stockPhys.upgrades
+    if not up or not state.pairs then local z = {}; for i = 0, 6 do for _ in next, NOJIT do end z[i] = 0 end; return z end
+    return PERF.installedLevels(up, state.pairs)
+end
+local function soundTick(c, rend, cam, dt) for _ in next, NOJIT do end
+    if not soundOK() then return end
+    local snd = state.snd
+    if not snd:setCar(state.car, state.stockPhys, c, levelsOf(), state.phys.attrs) then return end
+    local M = rend.block.M
+    local wp = worldOf({ M[13], M[14], M[15] })
+    local view
+    if riding() and cam then
+        view = cam:pose()
+        view.V = cam.viewM; view.camDt = dt
+    end
+    local on = riding() or eyePos():getDistance(wp) < 2500
+    snd:frame(dt, rend.wb, view, wp, on)
+end
+
+-- ------------------------------------------------------------------ the G menu (nfsc_menucl.lua)
+-- The customize record's look on this client's car: colours (the body rebuilt), ride height (a new draw info), and
+-- (not for a preview) the performance pairs: the car data from 0x6CD770's attributes (NFSC.applyPerformance on the stock
+-- data), the proxy / render state / draw info made anew and the controller's sim restarted from its last snapshot.
+local function applyLook(L, preview) for _ in next, NOJIT do end
+    local changed, rideChanged = Menu.applyLook(state.body.body, L, CUST)
+    if changed then state.body:invalidate() end
+    if rideChanged then state.info = drawInfo() end
+    if preview or Menu.samePairs(L.pairs, state.pairs) then return end
+    local ok, phys = pcall(NFSC.applyPerformance, state.stockPhys, L.pairs)
+    if not ok then say("the game refuses this setup: " .. tostring(phys)); return end
+    state.pairs = L.pairs
+    state.phys = phys
+    state.proxy = NFSC.Car.new(phys, { ground = ground })
+    state.rend = R.CarRender.new(phys, state.proxy)
+    state.info = drawInfo()
+    state.rcam, state.rsim, state.sim = nil, nil, nil
+end
+local function closeMenu() for _ in next, NOJIT do end
+    local m = state.menu
+    if not m then return end
+    state.menu = nil
+    pcall(m.destroy, m)
+    local rec = state.menuCtx and state.menuCtx.record
+    if not rec then return end
+    state.record = rec
+    local L = Menu.lookOf(rec)
+    applyLook(L, false)
+    -- everyone else: the look at once, the whole record kept for when they open the menu
+    local blob = Menu.encode(rec)
+    net.start("nfsc_rec")
+    net.writeData(Menu.encodeLook(L), Menu.LOOK_BYTES)
+    net.writeUInt(#blob, 16)
+    net.writeData(blob, #blob)
+    net.send()
+end
+local function openMenu() for _ in next, NOJIT do end
+    local ok, dat = pcall(want, "menu.dat")
+    if not ok then say(tostring(dat)); state.menuWanted = false; return end
+    if not dat then state.menuWanted = true; say("loading the customize menu"); return end
+    state.menuWanted = false
+    if not state.record and state.recBlob then
+        local S = Menu.sharedOf(dat)
+        state.record = Menu.decode(state.recBlob, S.db, state.body.body.cartype)
+    end
+    local ctx = { dat = dat, body = state.body.body, phys = state.stockPhys, carName = state.car, record = state.record,
+        show = function(rec) for _ in next, NOJIT do end applyLook(Menu.lookOf(rec), true) end,
+        feSounds = soundOK() and state.snd:feMap() or nil, onSound = function(i) for _ in next, NOJIT do end if soundOK() then state.snd:feSound(i) end end }
+    local okm, m = pcall(Menu.new, ctx)
+    if not okm then say("customize menu stopped: " .. tostring(m)); return end
+    state.menuCtx = ctx
+    state.menu = m
+end
+local function menuFrame() for _ in next, NOJIT do end
+    local m = state.menu
+    if not m then return end
+    local ok, err = pcall(m.frame, m, timer.frametime())
+    if not ok then say("customize menu stopped: " .. tostring(err)); closeMenu(); return end
+    if m.exitRequested then closeMenu() end
+end
+-- ------------------------------------------------------------------ the body against Source's world
+-- DEVIATION (PORT_EXCEPTIONS 5: the game's world collision, CollisionBodyWitness / the two-body impulse, is not ported):
+-- the collision bound's 8 corners (the body's half extents about its origin, as the wheels' hubs are placed) are tested
+-- against the ground under them each sim step; a corner below it gets an impulse against the approach (restitution
+-- CONTACT_E, Coulomb friction CONTACT_MU: chosen values) and the body is moved out along the ground normal. This keeps a
+-- flipped car on its roof instead of sinking until only the wheels hold it.
+local CONTACT_E, CONTACT_MU, CONTACT_SLOP = 0.1, 0.3, 0.005
+-- the body's sample points (multiples of the half extents, body frame): the 8 corners, the 2 side and the 2 end face
+-- centres at mid height, the bottom edge centres front and back (14 traces a step)
+local SAMPLES = {}
+for _, sx in ipairs({ -1, 1 }) do for _ in next, NOJIT do end for _, sy in ipairs({ -1, 1 }) do for _ in next, NOJIT do end for _, sz in ipairs({ -1, 1 }) do for _ in next, NOJIT do end SAMPLES[#SAMPLES + 1] = { sx, sy, sz } end end end
+for _, p in ipairs({ { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 }, { 0, -1, 1 }, { 0, -1, -1 } }) do for _ in next, NOJIT do end SAMPLES[#SAMPLES + 1] = p end
+local function v3cross(a, b) for _ in next, NOJIT do end return { a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1] } end
+local function v3dot(a, b) for _ in next, NOJIT do end return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
+local function rowx(v, R) for _ in next, NOJIT do end                                  -- row vector times the rows of R (0x401B50)
+    return { v[1] * R[1][1] + v[2] * R[2][1] + v[3] * R[3][1], v[1] * R[1][2] + v[2] * R[2][2] + v[3] * R[3][2],
+             v[1] * R[1][3] + v[2] * R[2][3] + v[3] * R[3][3] }
+end
+-- one contact: the impulse against the approach at world point p (physics frame) with normal n, friction against sliding
+local function impulse(b, p, n) for _ in next, NOJIT do end
+    local R = b.M
+    local cg = rowx(b.com, R)
+    local r = { p[1] - (b.pos[1] + cg[1]), p[2] - (b.pos[2] + cg[2]), p[3] - (b.pos[3] + cg[3]) }
+    local wr = v3cross(b.w, r)
+    local vp = { b.vel[1] + wr[1], b.vel[2] + wr[2], b.vel[3] + wr[3] }
+    local vn = v3dot(vp, n)
+    if vn >= 0 then return end
+    local rn = v3cross(r, n)
+    local k = b.invMass + v3dot(n, v3cross(rowx(rn, b.Iinv), r))
+    local j = -(1 + CONTACT_E) * vn / k
+    local dw = rowx(v3cross(r, { n[1] * j, n[2] * j, n[3] * j }), b.Iinv)
+    b.vel = { b.vel[1] + n[1] * j * b.invMass, b.vel[2] + n[2] * j * b.invMass, b.vel[3] + n[3] * j * b.invMass }
+    b.w = { b.w[1] + dw[1], b.w[2] + dw[2], b.w[3] + dw[3] }
+    local vt = { vp[1] - n[1] * vn, vp[2] - n[2] * vn, vp[3] - n[3] * vn }
+    local tl = math.sqrt(v3dot(vt, vt))
+    if tl > 1e-6 then
+        local t = { vt[1] / tl, vt[2] / tl, vt[3] / tl }
+        local rt = v3cross(r, t)
+        local kt = b.invMass + v3dot(t, v3cross(rowx(rt, b.Iinv), r))
+        local jt = math.min(tl / kt, CONTACT_MU * j)
+        local dwt = rowx(v3cross(r, { t[1] * jt, t[2] * jt, t[3] * jt }), b.Iinv)
+        b.vel = { b.vel[1] - t[1] * jt * b.invMass, b.vel[2] - t[2] * jt * b.invMass, b.vel[3] - t[3] * jt * b.invMass }
+        b.w = { b.w[1] - dwt[1], b.w[2] - dwt[2], b.w[3] - dwt[3] }
+    end
+end
+local function samplePoints(car) for _ in next, NOJIT do end
+    local b, h = car.body, car.dims
+    local out = {}
+    for i, q in ipairs(SAMPLES) do for _ in next, NOJIT do end
+        local o = rowx({ q[1] * h[1], q[2] * h[2], q[3] * h[3] }, b.M)
+        out[i] = { b.pos[1] + o[1], b.pos[2] + o[2], b.pos[3] + o[3] }
+    end
+    return out
+end
+-- before the step: where the sample points are (the sweep's starts)
+local sweepFrom = nil
+local function bodyBefore(car) for _ in next, NOJIT do end sweepFrom = samplePoints(car) end
+-- after the step: each point's path traced through Source's world (walls, props, the ground); a hit stops the point at
+-- the surface: an impulse there and the body moved back out along the surface normal
+local function bodySweep(car) for _ in next, NOJIT do end
+    if not sweepFrom then return end
+    local b = car.body
+    local to = samplePoints(car)
+    local o = state.origin
+    local push, pn = 0, nil
+    for i = 1, #to do for _ in next, NOJIT do end
+        local p0, p1 = sweepFrom[i], to[i]
+        local w0, w1 = toW(p0), toW(p1)
+        local tr = trace.line(worldOf(w0), worldOf(w1), traceFilter, MASK.SOLID)
+        if tr and tr.Hit and not tr.StartSolid then
+            local N = tr.HitNormal
+            local n = fromW({ N[1], N[2], N[3] })
+            local H = tr.HitPos
+            local hp = fromW({ (H[1] - o[1]) / UNITS, (H[2] - o[2]) / UNITS, (H[3] - o[3]) / UNITS })
+            local pen = -((p1[1] - hp[1]) * n[1] + (p1[2] - hp[2]) * n[2] + (p1[3] - hp[3]) * n[3])
+            impulse(b, p1, n)
+            if pen > push then push = pen; pn = n end
+        end
+    end
+    if pn and push > 0 then
+        local d = push + CONTACT_SLOP
+        b.pos = { b.pos[1] + pn[1] * d, b.pos[2] + pn[2] * d, b.pos[3] + pn[3] * d }
+    end
+    sweepFrom = nil
+end
+
+local function bodyContact(car, dt) for _ in next, NOJIT do end
+    if CONFIG.GROUND == "flat" then return end
+    bodySweep(car)                                         -- the sweep meets the ground too (gravity moves the points into it)
+end
+
+-- a snapshot of the controller's own car, kept here as received ones are (its interpolation and the next start)
+local function snapOf(c, t) for _ in next, NOJIT do end
+    local b, e = c.body, c.engine
+    local s = { t = t, at = timer.realtime(), pos = { b.pos[1], b.pos[2], b.pos[3] }, q = { b.q[1], b.q[2], b.q[3], b.q[4] },
+        vel = { b.vel[1], b.vel[2], b.vel[3] }, w = {} }
+    for i = 1, 4 do for _ in next, NOJIT do end local W = c.wheels[i]; s.w[i] = { comp = W.comp, spin = c:wSpeed(i - 1), vLat = W.vLat, slip = W.slip } end
+    s.ackL, s.ackR = c.ackL or 0, c.ackR or 0
+    s.rpm, s.throttle, s.boost, s.nosMult, s.nosOn, s.nosAmount = e.rpmDisp, e.throttle, e.boost, e.nosMult, e.nosOn, e.nosAmount
+    s.brake, s.handbrake, s.steer, s.gear, s.grounded = c.inp.brake, c.inp.handbrake, c.inp.steer, e.gear, c.wasGrounded
+    return s
+end
+
+-- the controller's sim, started where the car last stood (its last snapshot: its time carried on, so the next ones are
+-- newer than every one kept), or on the chip, settled on its wheels
+local function startSim() for _ in next, NOJIT do end
+    local data = state.phys
+    local sim = NFSC.Sim.new(data, { ground = ground })
+    local c = sim.car
+    local last = state.snaps[#state.snaps]
+    if last then
+        c.body.pos = { last.pos[1], last.pos[2], last.pos[3] }
+        c.body.q = { last.q[1], last.q[2], last.q[3], last.q[4] }
+        c.body.M = NFSC.quatToRows(c.body.q)
+        c.body.vel = { last.vel[1], last.vel[2], last.vel[3] }
+        c.body.Iinv = c.body:worldInvInertia()
+        c.engine.gear = last.gear
+        sim.time = U.f32(last.t + sim.dt)
+    else
+        c.body.pos = { 0, c:spawnHeight(0), 0 }
+    end
+    sim.beforeIntegrate = bodyBefore
+    sim.afterIntegrate = bodyContact
+    state.sim = sim
+    state.rendDriver = R.CarRender.new(data, c)
+    state.cam = CAM.ChaseCamera.new(sim, data)
+    state.cam.groundW = groundW
+    state.stepCount = 0
+    state.rest = 0
+end
+
+-- ------------------------------------------------------------------ input (the page's keys)
+local function key(k) for _ in next, NOJIT do end return input.isKeyDown(k) and 1 or 0 end
+local function readInput(c) for _ in next, NOJIT do end
+    local inp = c.input
+    inp.throttle = math.max(key(KEY.W), key(KEY.UP))
+    inp.brake = math.max(key(KEY.S), key(KEY.DOWN))
+    inp.handbrake = key(KEY.SPACE)
+    inp.nos = key(KEY.N)
+    -- steering sign: +steer turns toward +x (row0, the car's right)
+    inp.steer = math.max(key(KEY.D), key(KEY.RIGHT)) - math.max(key(KEY.A), key(KEY.LEFT))
+end
+
+-- ------------------------------------------------------------------ per frame
+local view
+local function viewOfCamera(cam) for _ in next, NOJIT do end
+    local p = cam:pose()
+    local f, u = p.fwdW, p.upW
+    local l = { u[2] * f[3] - u[3] * f[2], u[3] * f[1] - u[1] * f[3], u[1] * f[2] - u[2] * f[1] }   -- left = up x forward
+    -- 0x71B780: the vertical half angle at 4:3 (fov * 3/4 * 1.15 / 2, u16), as Source's fov keeps it as it widens
+    local vs = trunc(cam.fovU16 * 0.75 * cam.C.PROJ_PLAYER * 0.5)
+    local t = CAM.sin16(vs) / CAM.cos16(vs)
+    view = view or {}
+    view.origin = worldOf(p.posW)
+    view.angles = axesToAngle(f[1], f[2], f[3], l[3], u[3])
+    view.fov = 2 * atan(t * 4 / 3) * RAD_DEG
+    view.drawviewer = false
+    view.znear = p.near * UNITS
+    return view
+end
+
+-- the draw list for this client's eye: the chase camera's while riding, else the player's view
+local function eyeView(rend) for _ in next, NOJIT do end
+    local vw = { id = 1, min = state.phys.render.draw.VIEW_MIN, dt = timer.frametime() }
+    local ok, setup = pcall(render.getViewSetup)
+    local o, ang, fov = eyePos(), eyeAngles(), 90
+    if ok and setup then o, ang, fov = setup.origin, setup.angles, setup.fov or 90 end
+    local org = state.origin
+    vw.camPos = { (o[1] - org[1]) / UNITS, (o[2] - org[2]) / UNITS, (o[3] - org[3]) / UNITS }
+    local fw = ang:getForward()
+    vw.camFwd = { fw[1], fw[2], fw[3] }
+    -- eView +0x10 for this fov (0x70F2A0): (screen width >> 1) / tan(fov / 2)
+    local w = render.getResolution and select(1, render.getResolution()) or 1920
+    vw.F = (floor(w) / 2) / math.tan(math.rad(fov) / 2)
+    return vw
+end
+
+local REST_V, REST_T = 0.05, 3            -- nobody drives: the physics stops after REST_T s under REST_V m/s (net quiet)
+local TICK = 1 / 60                       -- the render tick: the car draw, render state and HUD run at most this often
+
+-- ------------------------------------------------------------------ CPU (playbook 5.9, rule 7, Phase 14)
+-- The limit scaled so a 150 ms GC frame still fits (5.9); above LOAD_STOP a frame does nothing but the controller's
+-- physics. Load levels at 0.6 / 0.7 / 0.8 / 0.85 of it cut the car and the HUD together (rule 7: all or nothing): the
+-- watchers' render tick and the HUD's frame run every (level + 1)th tick, level 4 hides the HUD.
+local LOAD_STOP, LEVELS = 0.9, { 0.6, 0.7, 0.8, 0.85 }
+local function cpuScaled() for _ in next, NOJIT do end
+    local mx = cpuMax()
+    return mx * (1 - 0.15 / (100 * mx)) / 0.9
+end
+local function cpuLoad() for _ in next, NOJIT do end return cpuTotalAverage() / cpuScaled() end
+local function loadLevel() for _ in next, NOJIT do end
+    local l, lv = cpuLoad(), 0
+    for i, t in ipairs(LEVELS) do for _ in next, NOJIT do end if l > t then lv = i end end
+    return lv
+end
+-- Phase 14: a watcher builds the car within BUILD_NEAR and lets its holograms go past BUILD_FAR
+local BUILD_NEAR, BUILD_FAR = 300, 400
+
+-- ------------------------------------------------------------------ presentation between ticks
+-- DEVIATION (presentation only): the game renders once per frame at its own rate; GMod frames come at any rate, so
+-- the chip keeps the last two ticks' body pose and camera view and blends them by the time since the last tick
+-- (one tick behind), so motion is smooth at any frame rate. Nothing feeds back into the physics.
+local function poseOf(M) for _ in next, NOJIT do end                  -- a D3D body matrix -> {position, forward, left, up}
+    return { p = { M[13], M[14], M[15] }, f = { M[1], M[2], M[3] }, l = { M[5], M[6], M[7] }, u = { M[9], M[10], M[11] } }
+end
+local function nrm(v) for _ in next, NOJIT do end local l = math.sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]); if l == 0 then return v end return { v[1] / l, v[2] / l, v[3] / l } end
+local function mix(a, b, t) for _ in next, NOJIT do end return { a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t } end
+local function blendPose(a, b, t) for _ in next, NOJIT do end
+    if not a then return b end
+    return { p = mix(a.p, b.p, t), f = nrm(mix(a.f, b.f, t)), l = nrm(mix(a.l, b.l, t)), u = nrm(mix(a.u, b.u, t)) }
+end
+local function placePivot(P) for _ in next, NOJIT do end
+    state.pivot:setPos(worldOf(P.p))
+    state.pivot:setAngles(axesToAngle(P.f[1], P.f[2], P.f[3], P.l[3], P.u[3]))
+end
+-- a camera's view as a pose (W metres) and fov, from viewOfCamera's numbers
+local function camPose(cam) for _ in next, NOJIT do end
+    local p = cam:pose()
+    local f, u = p.fwdW, p.upW
+    local l = { u[2] * f[3] - u[3] * f[2], u[3] * f[1] - u[1] * f[3], u[1] * f[2] - u[2] * f[1] }
+    local vs = trunc(cam.fovU16 * 0.75 * cam.C.PROJ_PLAYER * 0.5)
+    local t = CAM.sin16(vs) / CAM.cos16(vs)
+    return { p = p.posW, f = f, l = l, u = u, fov = 2 * atan(t * 4 / 3) * RAD_DEG, near = p.near }
+end
+local function setView(C) for _ in next, NOJIT do end
+    view = view or {}
+    view.origin = worldOf(C.p)
+    view.angles = axesToAngle(C.f[1], C.f[2], C.f[3], C.l[3], C.u[3])
+    view.fov = C.fov
+    view.drawviewer = false
+    view.znear = C.near * UNITS
+end
+
+-- one render tick: the car draw for this client's eye and the body built / placed from it, the HUD's frame
+local function renderTick(c, rend, cam, dt) for _ in next, NOJIT do end
+    if riding() and cam then
+        state.camPrev = state.camCur
+        state.camCur = camPose(cam)
+        setView(state.camCur)
+    else state.camPrev, state.camCur = nil, nil; view = nil end
+    local vw = eyeView(rend)
+    if view then
+        local o, org = view.origin, state.origin
+        vw.camPos = { (o[1] - org[1]) / UNITS, (o[2] - org[2]) / UNITS, (o[3] - org[3]) / UNITS }
+        local fw = view.angles:getForward()
+        vw.camFwd = { fw[1], fw[2], fw[3] }
+        local w = select(1, render.getResolution())
+        vw.F = (floor(w) / 2) / math.tan(math.rad(view.fov) / 2)
+    end
+    local list = DR.draw(state.info, vw, rend)
+    if #list > 0 then
+        -- the body pivot at the draw's body matrix (every slot entry's matrix is Md or a fixed offset of it)
+        local M = rend.block.M
+        for _, e in ipairs(list) do for _ in next, NOJIT do end if e.wheel == nil and e.tip == nil and e.slot ~= 0x2D then M = e.matrix; break end end
+        state.posePrev = state.poseCur
+        state.poseCur = poseOf(M)
+        state.body:think(list, M, state.pivot, rend.pkt and rend.pkt.lightsOn or 0)
+    end
+    soundTick(c, rend, cam, dt)
+    state.sndTicked = true
+    if riding() and not state.menu then
+        if not state.hud then
+            local hd = want("hud.dat")
+            if hd then state.hud = HudCl.new(hd, c, state.car) end
+        end
+        state.hudN = (state.hudN or 0) + 1
+        local lv = state.level or 0
+        state.hudDt = (state.hudDt or 0) + dt
+        if state.hud and lv < 4 and state.hudN % (lv + 1) == 0 then state.hud:frame(c, state.hudDt); state.hudDt = 0 end
+    end
+end
+
+-- the watchers' playback clock: the sender's sim time, INTERP behind the newest snapshot, advanced by the frame time and
+-- eased toward that target (snapped when far off), so the arrival jitter of the messages doesn't show
+local function playback(dt) for _ in next, NOJIT do end
+    local L = state.snaps
+    local target = L[#L].t - INTERP
+    local pt = state.playT
+    if not pt or math.abs(target - pt) > 0.5 then pt = target
+    else pt = pt + dt + (target - pt) * 0.05 end
+    state.playT = pt
+    local a, b = L[1], L[1]
+    for i = 1, #L - 1 do for _ in next, NOJIT do end
+        if L[i].t <= pt and pt <= L[i + 1].t then a, b = L[i], L[i + 1]; break end
+        if L[i + 1].t < pt then a, b = L[i + 1], L[i + 1] end
+    end
+    local t = 0
+    if b.t > a.t then t = U.clamp((pt - a.t) / (b.t - a.t), 0, 1) end
+    return a, b, t
+end
+
+local function frame() for _ in next, NOJIT do end
+    local dt = timer.frametime()
+    local alpha
+    if controlling() then
+        if not state.sim then startSim() end
+        local sim = state.sim
+        local c = sim.car
+        if driving() and not state.menu then readInput(c); state.rest = 0
+        else
+            -- nobody drives: no pedals (the release brake 0x4191D0 holds the car), the car comes to rest
+            local inp = c.input
+            inp.throttle, inp.brake, inp.handbrake, inp.nos, inp.steer = 0, 0, 0, 0, 0
+            if c:speedAbs() < REST_V then state.rest = state.rest + dt else state.rest = 0 end
+        end
+        if state.rest < REST_T then
+            local fdt = state.timer:tick(dt)                 -- 0x6B4CB0 -> [0xA99A5C]
+            local rd = state.rendDriver
+            rd.frameDt = fdt
+            sim.onStep = function(sdt) for _ in next, NOJIT do end
+                rd:simStep(sdt)
+                state.stepCount = state.stepCount + 1
+                if state.stepCount % SNAP_EVERY == 0 then
+                    keepSnap(snapOf(sim.car, sim.time))
+                    if net.getBytesLeft() > SNAP_BYTES + 400 then
+                        net.start("nfsc_snap")
+                        writeSnap(sim.car, sim.time)
+                        net.send(nil, true)
+                    end
+                end
+            end
+            sim:advance(fdt)                               -- 0x761150([0xA99A5C])
+            if sim.sumScaled > 0 then
+                rd:worldUpdate(sim.sumScaled); rd:update(sim.sumScaled)
+                state.cam:frame(sim.sumReal)
+                renderTick(c, rd, state.cam, sim.sumScaled)
+            end
+            alpha = U.clamp(sim.acc / sim.dt, 0, 1)
+        else alpha = 1 end
+    else
+        state.sim = nil
+        local L = state.snaps
+        if #L == 0 then return end
+        local a, b, t = playback(dt)
+        -- Phase 14: far watchers don't build the car (its holograms go past BUILD_FAR, back within BUILD_NEAR)
+        local ep = eyePos()
+        local np = worldOf(toW(b.pos))
+        local dm = ep:getDistance(np) / UNITS
+        if dm > BUILD_FAR and not riding() then state.far = true; state.body:hide(); return end
+        if state.far and dm > BUILD_NEAR and not riding() then return end
+        state.far = false
+        local interval = TICK * ((state.level or 0) + 1)
+        state.wacc = (state.wacc or interval) + dt
+        if state.wacc >= interval then
+            local tdt = math.min(state.wacc, 4 * interval)
+            state.wacc = state.wacc % interval
+            local c = state.proxy
+            applySnap(c, a, b, t)
+            local rend = state.rend
+            rend.frameDt = tdt
+            rend:simStep(tdt)
+            rend:worldUpdate(tdt)
+            rend:update(tdt)
+            -- a rider sees through the chase camera too: the game's camera on the proxy, its clock the playback time
+            local cam
+            if riding() then
+                if not state.rcam then
+                    state.rsim = { car = c, time = U.f32(state.playT) }
+                    state.rcam = CAM.ChaseCamera.new(state.rsim, state.phys)
+                    state.rcam.groundW = groundW
+                end
+                state.rsim.time = U.f32(state.playT)
+                state.rcam:frame(tdt)
+                cam = state.rcam
+            else state.rcam = nil end
+            renderTick(c, rend, cam, tdt)
+        end
+        alpha = U.clamp(state.wacc / interval, 0, 1)
+    end
+    -- every frame: the pivot and the view between the last two ticks
+    if state.poseCur then placePivot(blendPose(state.posePrev, state.poseCur, alpha)) end
+    if state.camCur then
+        local C = state.camPrev and blendPose(state.camPrev, state.camCur, alpha) or state.camCur
+        C.fov = state.camPrev and state.camPrev.fov + (state.camCur.fov - state.camPrev.fov) * alpha or state.camCur.fov
+        C.near = state.camCur.near
+        setView(C)
+    end
+end
+
+-- ------------------------------------------------------------------ hooks
+local loaded = false
+hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
+    if not state.car or not state.origin then return end
+    if not loaded then
+        local pj = want(state.car .. ".json")
+        local dat = want(state.car .. ".dat")
+        if not (pj and dat) then return end
+        state.phys = NFSC.prepare(json.decode(pj, true))
+        state.stockPhys = state.phys
+        state.body = Body.new(dat, { units = UNITS, name = state.car })
+        state.arrived = {}
+        makeCar()
+        loaded = true
+        say(state.car .. " loaded")
+        if state.pendingLook then applyLook(state.pendingLook, false); state.pendingLook = nil end
+    end
+    if state.menu and not driving() then closeMenu() end
+    if state.menuWanted then openMenu() end
+    -- 5.9 frame gate: past LOAD_STOP nothing runs but the controller's physics (a frame without it would freeze the car
+    -- for everyone)
+    state.level = loadLevel()
+    if cpuLoad() > LOAD_STOP and not controlling() then return end
+    local ok, err = xpcall(frame, debug.traceback)
+    if not ok then hook.remove("think", "nfsc_cl"); error(err) end
+    menuFrame()
+    -- the channels between render ticks (one-shots ending, the menu's sounds)
+    if not state.sndTicked and soundOK() then state.snd:mix(nil) end
+    state.sndTicked = false
+end)
+hook.add("renderoffscreen", "nfsc_body", function() for _ in next, NOJIT do end
+    if state.body then state.body:offscreen() end
+    if state.menu then state.menu:offscreen()
+    elseif state.hud and riding() then state.hud:offscreen() end
+end)
+hook.add("drawhud", "nfsc_hud", function() for _ in next, NOJIT do end
+    if state.menu then state.menu:drawHud(); return end
+    if state.hud and riding() and (state.level or 0) < 4 and cpuLoad() < LOAD_STOP then state.hud:draw() end
+end)
+hook.add("calcview", "nfsc_camera", function() for _ in next, NOJIT do end
+    if state.menu and state.poseCur then
+        local v = state.menu:view(state.poseCur, worldOf)
+        if v then return v end
+    end
+    if view and riding() then return view end
+end)
+-- G: the customize menu (the driver's; the game's own key for it is the garage, here a key while seated)
+hook.add("inputPressed", "nfsc_menu", function(k) for _ in next, NOJIT do end
+    if k ~= KEY.G or not loaded then return end
+    if state.menu then closeMenu() elseif driving() then openMenu() end
+end)
+net.receive("nfsc_rec", function() for _ in next, NOJIT do end
+    local look = net.readData(Menu.LOOK_BYTES)
+    local n = net.readUInt(16)
+    state.recBlob = net.readData(n)
+    state.record = nil                                       -- decoded when this client opens the menu
+    local L = Menu.decodeLook(look)
+    if loaded then applyLook(L, false) else state.pendingLook = L end
+end)
+
+-- No permission request: Starfall's client defaults allow everything this chip uses for its own owner and for anyone
+-- else ("Anyone"; file.read only matters to the owner, calcview / drawhud run for whoever the server connects to the HUD).
+-- A player who has restricted a permission sees the car without that part (downloads ask hasPermission first).
+net.start("nfsc_hello")
+net.send()
+end
