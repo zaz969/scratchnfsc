@@ -25,6 +25,7 @@ local Menu = require("nfsc_menucl.lua")
 local CUST = require("nfsc_custom.lua")
 local Sound = require("nfsc_sound.lua")
 local PERF = require("nfsc_perf.lua")
+local Post = require("nfsc_post.lua")
 
 local f32, trunc = U.f32, U.trunc
 local sqrt, abs, floor, atan2, atan = math.sqrt, math.abs, math.floor, math.atan2, math.atan
@@ -272,6 +273,8 @@ local function soundOK() for _ in next, NOJIT do end
     return hasPermission("bass.loadFile") and hasPermission("file.writeTemp")
 end
 state.snd = Sound.new({ want = function(f) for _ in next, NOJIT do end local ok, s = pcall(want, f); if ok then return s end return nil end, say = say })
+-- flares and vignette (nfsc_post.lua): materials only (PORT_EXCEPTIONS 21 / 30)
+state.post = Post.new({ want = function(f) for _ in next, NOJIT do end local ok, s = pcall(want, f); if ok then return s end return nil end, units = UNITS })
 local function levelsOf() for _ in next, NOJIT do end
     local up = state.stockPhys.upgrades
     if not up or not state.pairs then local z = {}; for i = 0, 6 do for _ in next, NOJIT do end z[i] = 0 end; return z end
@@ -1013,6 +1016,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     -- 5.9 frame gate: past LOAD_STOP nothing runs but the controller's physics (a frame without it would freeze the car
     -- for everyone)
     state.level = loadLevel()
+    if state.info and hasPermission("file.writeTemp") and state.post:load() then state.post:setCar(state.info) end
     if load > LOAD_STOP and not controlling() then return end
     local ok, err = xpcall(frame, debug.traceback)
     if not ok then hook.remove("think", "nfsc_cl"); error(err) end
@@ -1039,7 +1043,15 @@ end
 hook.add("drawhud", "nfsc_hud", function() for _ in next, NOJIT do end
     if state.prompt then drawPrompt(); return end
     if state.menu then state.menu:drawHud(); return end
+    if riding() and view then state.post:drawVignette() end
     if state.hud and riding() and (state.level or 0) < 4 and cpuLoad() < LOAD_STOP then state.hud:draw() end
+end)
+hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d) for _ in next, NOJIT do end
+    if sky or sky3d or not state.info or not state.rend or not state.proxy or (state.level or 0) >= 4 then return end
+    local rend, c = state.rend, state.proxy
+    local v = c.body and c.body.vel or { 0, 0, 0 }
+    state.post:drawFlares({ pivot = state.pivot, L = rend.pkt and rend.pkt.lightsOn or 0, B = rend.pkt and rend.pkt.lightsBroken or 0,
+        t = state.playT or 0, speed = sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]), nos = c.engine and c.engine.nosOn >= 1 })
 end)
 hook.add("calcview", "nfsc_camera", function() for _ in next, NOJIT do end
     if state.menu and state.poseCur then
