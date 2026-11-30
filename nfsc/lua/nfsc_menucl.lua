@@ -30,31 +30,118 @@ local DIK = { [200] = { KEY.UP }, [208] = { KEY.DOWN }, [203] = { KEY.LEFT }, [2
     [1] = { KEY.ESCAPE, KEY.BACKSPACE }, [57] = { KEY.SPACE }, [50] = { KEY.M }, [20] = { KEY.T }, [2] = { KEY["1"] }, [3] = { KEY["2"] },
     [4] = { KEY["3"] }, [5] = { KEY["4"] }, [10] = { KEY["9"] }, [11] = { KEY["0"] }, [59] = { KEY.F1 }, [60] = { KEY.F2 } }
 
--- the tables every opening shares (decoded once per session of the chip)
-local shared = nil
+-- the tables every opening shares (decoded once per session of the chip). The decodes are the menu's biggest costs, so
+-- they run as steps of a coroutine: M.loader(dat) gives a stepper the client runs one step a frame (CPU allowing),
+-- sharedOf runs whatever is left at once.
+local shared, building = nil, nil
+local PIECE_BYTES = 128 * 1024                            -- fe_parts JSON decoded per loader step (menu.dat 2)
 local function blob(dat, base, b) for _ in next, NOJIT do end return string.sub(dat, base + b.at + 1, base + b.at + b.size) end
-local function sharedOf(dat) for _ in next, NOJIT do end
-    if shared and shared.dat == dat then return shared end
+local function build(dat) for _ in next, NOJIT do end
     local n = tonumber(string.sub(dat, 1, 8))
     local head = json.decode(string.sub(dat, 9, 8 + n), true)
+    coroutine.yield()
     local base = 8 + n
     local J = {}
     for k, b in pairs(head.json) do for _ in next, NOJIT do end J[k] = b end
-    shared = { dat = dat, head = head, base = base }
-    shared.db = FP.PartsDB.new(json.decode(blob(dat, base, J.fe_parts), true))
-    shared.perf = json.decode(blob(dat, base, J.perf), true)
-    shared.feCam = json.decode(blob(dat, base, J.fe_camera), true)
-    shared.ecData = json.decode(blob(dat, base, J.ec), true)
-    -- the packages: decoded when the engine first opens one
-    local P = {}
-    shared.packages = setmetatable({}, { __index = function(t, name) for _ in next, NOJIT do end
+    local S = { dat = dat, head = head, base = base }
+    local parts
+    local F = J.fe_parts
+    if F.split then
+        -- menu.dat 2: fe_parts as pieces {path, at, size}, each {"v": value}; decoded about PIECE_BYTES a step
+        parts = {}
+        local done = 0
+        for _, pc in ipairs(F.split) do for _ in next, NOJIT do end
+            local v = json.decode(blob(dat, base, pc), true).v
+            local t, path = parts, pc.path
+            for i = 1, #path - 1 do for _ in next, NOJIT do end
+                local k = path[i]
+                if t[k] == nil then t[k] = {} end
+                t = t[k]
+            end
+            t[path[#path]] = v
+            done = done + pc.size
+            if done >= PIECE_BYTES then done = 0; coroutine.yield() end
+        end
+    else
+        parts = json.decode(blob(dat, base, F), true)
+    end
+    coroutine.yield()
+    S.db = FP.PartsDB.new(parts)
+    coroutine.yield()
+    S.perf = json.decode(blob(dat, base, J.perf), true)
+    S.feCam = json.decode(blob(dat, base, J.fe_camera), true)
+    coroutine.yield()
+    S.ecData = json.decode(blob(dat, base, J.ec), true)
+    coroutine.yield()
+    -- the packages: decoded when the engine first opens one, or ahead of it in quiet frames (M:prefetch); menu.dat 2
+    -- keeps each as pieces (everything but the objects, then slices of objects) so the decode can go a piece at a time
+    local partial = {}                                     -- name -> {j, i (the next piece)}
+    local function advance(name, budget) for _ in next, NOJIT do end                   -- decodes pieces of name (about budget bytes; nil: all)
         local b = U.key(head.packages, name)
-        if not b then return nil end
-        local j = json.decode(blob(dat, base, b), true)
-        rawset(t, name, j)
+        if not b then return nil, true end
+        if not b.split then return json.decode(blob(dat, base, b), true), true end
+        local P = partial[name] or { i = 1 }
+        partial[name] = P
+        local used = 0
+        while P.i <= #b.split and (not budget or used < budget) do for _ in next, NOJIT do end
+            local pc = b.split[P.i]
+            local v = json.decode(blob(dat, base, pc), true).v
+            if pc.append then
+                local O = P.j.objects; for _, o in ipairs(v) do for _ in next, NOJIT do end O[#O + 1] = o end
+                if budget then FE.warmRaw(v) end           -- ahead of an open: the objects' words parsed too
+            else P.j = v; P.j.objects = P.j.objects or {} end
+            used = used + pc.size
+            P.i = P.i + 1
+        end
+        if P.i > #b.split then partial[name] = nil; return P.j, true end
+        return nil, false
+    end
+    S.packages = setmetatable({}, { __index = function(t, name) for _ in next, NOJIT do end
+        local j = advance(name, nil)
+        if j then rawset(t, name, j) end
         return j
     end })
-    shared.ec = SC.ExtCustom.new(shared.ecData, shared.db)
+    -- prefetch(budget): about budget bytes of the next package not decoded yet; false once all are
+    S.packageNames = {}
+    for _, name in ipairs(head.packageOrder or {}) do for _ in next, NOJIT do end S.packageNames[#S.packageNames + 1] = name end
+    if #S.packageNames == 0 then
+        for name in pairs(head.packages) do for _ in next, NOJIT do end S.packageNames[#S.packageNames + 1] = tostring(name) end
+        table.sort(S.packageNames)
+    end
+    local nextI = 1
+    function S.prefetch(budget) for _ in next, NOJIT do end
+        while nextI <= #S.packageNames do for _ in next, NOJIT do end
+            local name = S.packageNames[nextI]
+            if rawget(S.packages, name) ~= nil then nextI = nextI + 1
+            else
+                local j, done = advance(name, budget)
+                if done then rawset(S.packages, name, j); nextI = nextI + 1 end
+                return true
+            end
+        end
+        return false
+    end
+    S.ec = SC.ExtCustom.new(S.ecData, S.db)
+    shared = S
+end
+-- a stepper for dat's shared tables: step() runs one part, returns true once they're ready
+function M.loader(dat) for _ in next, NOJIT do end
+    if shared and shared.dat == dat then return { step = function() for _ in next, NOJIT do end return true end } end
+    if not building or building.dat ~= dat then
+        building = { dat = dat, co = coroutine.create(function() for _ in next, NOJIT do end build(dat) end) }
+    end
+    local B = building
+    return { step = function() for _ in next, NOJIT do end
+        if shared and shared.dat == dat then return true end
+        coroutine.resume(B.co)                             -- (Starfall's resume is unprotected: an error goes up)
+        if coroutine.status(B.co) == "dead" then building = nil; return shared ~= nil and shared.dat == dat end
+        return false
+    end }
+end
+local function sharedOf(dat) for _ in next, NOJIT do end
+    if shared and shared.dat == dat then return shared end
+    local L = M.loader(dat)
+    while not L.step() do for _ in next, NOJIT do end end
     return shared
 end
 M.sharedOf = sharedOf
@@ -90,7 +177,8 @@ function M.new(ctx) for _ in next, NOJIT do end
     page.upgrades = function() for _ in next, NOJIT do end return ctx.phys.upgrades end
     page.savedRecord = function() for _ in next, NOJIT do end return ctx.record end
     page.carType = function() for _ in next, NOJIT do end return body.cartype end
-    page.showCar = function(rec) for _ in next, NOJIT do end if ctx.show then ctx.show(rec) end end
+    -- the car preview waits until the selection has rested PREVIEW_REST s (scrolling through a list rebuilds the body once)
+    page.showCar = function(rec) for _ in next, NOJIT do end self.showRec = rec; self.showAt = timer.realtime() end
     page.carLoaded = function() for _ in next, NOJIT do end return true end
     page.sculptState = function() for _ in next, NOJIT do end return nil end           -- Autosculpt geometry is not on the chip yet (ride values kept)
     page.clock = function() for _ in next, NOJIT do end return timer.realtime() end
@@ -108,7 +196,7 @@ function M.new(ctx) for _ in next, NOJIT do end
     return self
 end
 
--- the pad mask from the keys held (0x584160's pad 0)
+-- the pad mask from the keys held (0x584160's pad 0), gathered over the frames between two FE frames
 function M:readKeys() for _ in next, NOJIT do end
     local m = 0
     for _, k in ipairs(self.E.data.index.exe.input.keys) do for _ in next, NOJIT do end
@@ -117,22 +205,57 @@ function M:readKeys() for _ in next, NOJIT do end
             if ks then for _, gk in ipairs(ks) do for _ in next, NOJIT do end if gk and input.isKeyDown(gk) then m = bor(m, k.mask) end end end
         end
     end
-    self.mask = u32(m)
+    self.held = bor(self.held or 0, m)
 end
 
--- think: the FE frame (0x5BB510) and the poly list
-function M:frame(dt) for _ in next, NOJIT do end
-    self:readKeys()
-    self.host:frame(dt)
-    self.draw.polys = self.E:render()
-    self.draw:layout()
+-- CHIP DEVIATION (cost): the FE frame runs at most FE_RATE times a second, fewer as the chip's CPU load rises (the FE
+-- clock gets the time that passed, at most FE_MAX_DT); the keys held in between count as held; the camera is blended
+-- between the last two FE frames, so it moves smoothly at any rate.
+local FE_RATES = { { 0.5, 1 / 60 }, { 0.65, 1 / 30 }, { 0.8, 1 / 20 } }
+local FE_SLOW, FE_MAX_DT = 1 / 10, 0.1
+local PREVIEW_REST, PREVIEW_LOAD = 0.25, 0.8
+local PREFETCH_EVERY, PREFETCH_LOAD, PREFETCH_BYTES = 0, 0.45, 64 * 1024   -- a frame, under this load, per frame
+local function feStep(load) for _ in next, NOJIT do end
+    for _, r in ipairs(FE_RATES) do for _ in next, NOJIT do end if load < r[1] then return r[2] end end
+    return FE_SLOW
 end
+-- think: the FE frame (0x5BB510) and the poly list; load = the chip's CPU share (0..1)
+function M:frame(dt, load) for _ in next, NOJIT do end
+    load = load or 0
+    self:readKeys()
+    self.acc = (self.acc or 0) + dt
+    local step = feStep(load)
+    if self.acc >= step then
+        local fdt = math.min(self.acc, FE_MAX_DT)
+        self.acc = 0
+        self.mask = u32(self.held)
+        self.held = 0
+        self.host:frame(fdt)
+        self.draw.polys = self.E:render()
+        self.draw:layout()
+        self.camPrev, self.camCur, self.camStep = self.camCur, self:camLocal(), step
+    end
+    local now = timer.realtime()
+    if self.showRec and now - self.showAt >= PREVIEW_REST and load < PREVIEW_LOAD then
+        local rec = self.showRec
+        self.showRec = nil
+        if self.ctx.show then self.ctx.show(rec) end
+    elseif load < PREFETCH_LOAD and now - (self.prefetchAt or 0) >= PREFETCH_EVERY then
+        self.prefetchAt = now
+        self:prefetch()
+    end
+end
+-- about PREFETCH_BYTES of the packages decoded ahead of the screens that open them
+function M:prefetch() for _ in next, NOJIT do end if self.S.prefetch then self.S.prefetch(PREFETCH_BYTES) end end
 function M:offscreen() for _ in next, NOJIT do end self.draw:offscreen() end
 function M:drawHud() for _ in next, NOJIT do end self.draw:draw() end
+-- the preview still waiting (the client applies it with the record when the menu closes)
+function M:pendingPreview() for _ in next, NOJIT do end return self.showRec end
 
 -- the FE camera on the car: the camera's view (car-centred W metres) placed in the world by the car's draw pose
 -- {p (W), f, l, u} (nfsc_cl.lua poseOf). p is the model's origin, just above the road, not the physics body's centre.
-function M:view(pose, worldOf) for _ in next, NOJIT do end
+-- the camera in the car's frame (eye, forward: W metres, the turntable applied) and its field of view, per FE frame
+function M:camLocal() for _ in next, NOJIT do end
     local cam = self.session.view.cam
     local V = cam.view
     if not V then return nil end
@@ -144,7 +267,19 @@ function M:view(pose, worldOf) for _ in next, NOJIT do end
     local a = -(self.session.view.turn or 0) / 65536 * 2 * math.pi
     local ca, sa = math.cos(a), math.sin(a)
     local function rot(v) for _ in next, NOJIT do end return { v[1] * ca - v[2] * sa, v[1] * sa + v[2] * ca, v[3] } end
-    eye = rot(eye); fwd = rot(fwd)
+    local vs = trunc(cam.fov16 * 0.75 * self.ctx.phys.camera.exe.consts.PROJ_PLAYER * 0.5)    -- 0x71B780
+    local t = CAM.sin16(vs) / CAM.cos16(vs)
+    return { eye = rot(eye), fwd = rot(fwd), fov = 2 * math.atan(t * 4 / 3) * 180 / math.pi }
+end
+function M:view(pose, worldOf) for _ in next, NOJIT do end
+    local C, Pv = self.camCur, self.camPrev
+    if not C then return nil end
+    local eye, fwd, fov = C.eye, C.fwd, C.fov
+    if Pv then
+        local k = U.clamp((self.acc or 0) / (self.camStep or 1), 0, 1)
+        local function lerp3(p, q) for _ in next, NOJIT do end return { p[1] + (q[1] - p[1]) * k, p[2] + (q[2] - p[2]) * k, p[3] + (q[3] - p[3]) * k } end
+        eye, fwd, fov = lerp3(Pv.eye, C.eye), lerp3(Pv.fwd, C.fwd), Pv.fov + (C.fov - Pv.fov) * k
+    end
     local P, F, L, Up = pose.p, pose.f, pose.l, pose.u
     local function toWorld(v, isPoint) for _ in next, NOJIT do end
         local x, y, z = v[1], v[2], v[3]
@@ -153,10 +288,7 @@ function M:view(pose, worldOf) for _ in next, NOJIT do end
         return w
     end
     local ew, fw = toWorld(eye, true), toWorld(fwd, false)
-    local vs = trunc(cam.fov16 * 0.75 * self.ctx.phys.camera.exe.consts.PROJ_PLAYER * 0.5)    -- 0x71B780
-    local t = CAM.sin16(vs) / CAM.cos16(vs)
-    return { origin = worldOf(ew), angles = Vector(fw[1], fw[2], fw[3]):getAngle(), fov = 2 * math.atan(t * 4 / 3) * 180 / math.pi,
-        drawviewer = false, znear = 3 }
+    return { origin = worldOf(ew), angles = Vector(fw[1], fw[2], fw[3]):getAngle(), fov = fov, drawviewer = false, znear = 3 }
 end
 
 function M:destroy() for _ in next, NOJIT do end
@@ -231,19 +363,26 @@ function M.lookOf(rec, phys) for _ in next, NOJIT do end
     local L = { tint = rec:installed(0x66) or -1, swatch = e.swatch or -1, group = e.group or -1, b4 = e.b4, b5 = e.b5,
         h468 = rec.extra.h468 or 0, pairs = {} }
     for t = 0, 6 do for _ in next, NOJIT do end L.pairs[t] = rec:perfPair(t) end
+    -- the installed part of every slot 0..0x69 (nfsc_parts.lua: the body's parts)
+    L.slots = {}
+    for s = 0, 0x69 do for _ in next, NOJIT do end L.slots[s] = rec:installed(s) end
     return L
 end
--- 32 bytes: i32 tint part, i32 swatch, i32 group, u8 b4, u8 b5, f32 ride height, 7 x (u8 level, u8 code)
+-- 244 bytes: i32 tint part, i32 swatch, i32 group, u8 b4, u8 b5, f32 ride height, 7 x (u8 level, u8 code),
+-- 106 x u16 part per slot 0..0x69 (0xFFFF = none)
+local NONE = 0xFFFF
 function M.encodeLook(L) for _ in next, NOJIT do end
     local o = { i32(L.tint), i32(L.swatch), i32(L.group), u8(L.b4), u8(L.b5), fl(L.h468) }
     for t = 0, 6 do for _ in next, NOJIT do end o[#o + 1] = u8(L.pairs[t][1]); o[#o + 1] = u8(L.pairs[t][2]) end
+    for s = 0, 0x69 do for _ in next, NOJIT do end local p = L.slots and L.slots[s]; o[#o + 1] = u16(p or NONE) end
     return table.concat(o)
 end
-M.LOOK_BYTES = 32
+M.LOOK_BYTES = 244
 function M.decodeLook(s) for _ in next, NOJIT do end
     local L = { tint = U.i32(s, 0), swatch = U.i32(s, 4), group = U.i32(s, 8), b4 = string.byte(s, 13), b5 = string.byte(s, 14),
-        h468 = U.rf32(s, 14), pairs = {} }
+        h468 = U.rf32(s, 14), pairs = {}, slots = {} }
     for t = 0, 6 do for _ in next, NOJIT do end L.pairs[t] = { string.byte(s, 19 + 2 * t), string.byte(s, 20 + 2 * t) } end
+    for k = 0, 0x69 do for _ in next, NOJIT do end local p = U.u16(s, 32 + 2 * k); if p ~= NONE then L.slots[k] = p end end
     return L
 end
 -- the look onto the body (body.json of the chip body): returns colours changed, ride height changed

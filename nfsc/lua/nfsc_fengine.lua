@@ -20,16 +20,32 @@ local M = {}
 local C, TYPES, CAM
 
 -- ------------------------------------------------------------------ raw words
-local function rawFromHex(h) for _ in next, NOJIT do end
-    local w = {}
-    if not h then return w end
+-- data_raw (hex of little-endian dwords) -> unsigned words: one tonumber per word, byte-swapped. The words of each
+-- hex text are kept (an open copies them: objects write their own), so reopening a screen parses nothing.
+local RAW_KEEP = 40000
+local rawCache, rawCount = {}, 0
+local bswap, sub = bit.bswap, string.sub
+local function parseHex(h) for _ in next, NOJIT do end
+    local w, n = {}, 0
     for i = 1, #h - 7, 8 do for _ in next, NOJIT do end
-        local b0, b1, b2, b3 = tonumber(string.sub(h, i, i + 1), 16), tonumber(string.sub(h, i + 2, i + 3), 16),
-            tonumber(string.sub(h, i + 4, i + 5), 16), tonumber(string.sub(h, i + 6, i + 7), 16)
-        w[#w + 1] = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+        n = n + 1
+        w[n] = bswap(tonumber(sub(h, i, i + 7), 16)) % 4294967296
     end
     return w
 end
+local function rawFromHex(h) for _ in next, NOJIT do end
+    if not h then return {} end
+    local c = rawCache[h]
+    if not c then
+        if rawCount >= RAW_KEEP then rawCache, rawCount = {}, 0 end
+        c = parseHex(h); rawCache[h] = c; rawCount = rawCount + 1
+    end
+    local w = {}
+    for i = 1, #c do for _ in next, NOJIT do end w[i] = c[i] end
+    return w
+end
+-- the words of these package objects parsed ahead (the menu's prefetch)
+function M.warmRaw(objects) for _ in next, NOJIT do end for _, oj in ipairs(objects) do for _ in next, NOJIT do end local h = oj.data_raw; if h and not rawCache[h] then rawFromHex(h) end end end
 local function gU(o, off) for _ in next, NOJIT do end return o.raw[off / 4 + 1] or 0 end
 local function gI(o, off) for _ in next, NOJIT do end local v = o.raw[off / 4 + 1] or 0; if v >= 2147483648 then return v - 4294967296 end return v end
 local function gF(o, off) for _ in next, NOJIT do end return U.bitsF32(o.raw[off / 4 + 1] or 0) end

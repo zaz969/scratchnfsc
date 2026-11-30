@@ -13,7 +13,9 @@ local U = {}
 
 -- binary32 rounding: nearest, ties to even; subnormals at 2^-149; past FLT_MAX's rounding range -> inf
 local F32_LIMIT = 3.4028235677973366e38
-function U.f32(x) for _ in next, NOJIT do end
+local F32_MIN_NORMAL, F32_MAX = 1.1754943508222875e-38, 3.4028234663852886e38
+local SPLIT = 536870913                                    -- 2^29 + 1: Veltkamp's split of a double at 24 bits
+local function f32slow(x) for _ in next, NOJIT do end
     if x == 0 or x ~= x or x == huge or x == -huge then return x end
     local m, e = frexp(x)
     local q
@@ -26,6 +28,14 @@ function U.f32(x) for _ in next, NOJIT do end
     if v >= F32_LIMIT then return huge elseif v <= -F32_LIMIT then return -huge end
     return v
 end
+-- the normal range by the split (one multiply, two subtracts: round to nearest, ties to even, as the slow path; checked
+-- bit for bit against it by tools/test_f32.py); zero, subnormals, overflow, inf and NaN by the slow path
+function U.f32(x) for _ in next, NOJIT do end
+    local a = x < 0 and -x or x
+    if a >= F32_MIN_NORMAL and a < F32_MAX then local c = x * SPLIT; return c - (c - x) end
+    return f32slow(x)
+end
+U.f32slow = f32slow
 function U.trunc(x) for _ in next, NOJIT do end if x >= 0 then return floor(x) end return -floor(-x) end
 -- JS Math.imul: the low 32 bits of the product, signed
 function U.imul(a, b) for _ in next, NOJIT do end
@@ -37,6 +47,9 @@ end
 -- JS x >>> 0
 function U.u32(x) for _ in next, NOJIT do end return tobit(x) % 4294967296 end
 
+local P2 = {}                                              -- P2[e] = 2^(e - 150) (P2[0] = 2^-149), exact doubles
+P2[0] = ldexp(1, -149)
+for e = 1, 254 do for _ in next, NOJIT do end P2[e] = ldexp(1, e - 150) end
 -- a binary32 from its bit pattern (unsigned 32-bit number)
 function U.bitsF32(u) for _ in next, NOJIT do end
     u = u % 4294967296
@@ -44,8 +57,8 @@ function U.bitsF32(u) for _ in next, NOJIT do end
     local e = floor(u / 8388608) % 256
     local m = u % 8388608
     if e == 255 then if m == 0 then return s * huge end return 0 / 0 end
-    if e == 0 then return s * ldexp(m, -149) end
-    return s * ldexp(m + 8388608, e - 150)
+    if e == 0 then return s * (m * P2[0]) end
+    return s * ((m + 8388608) * P2[e])                     -- exact: a 24-bit integer times a power of two
 end
 -- the bit pattern (unsigned) of a value rounded to binary32
 function U.f32Bits(x) for _ in next, NOJIT do end
@@ -106,11 +119,16 @@ function U.unchunkFields(t) for _ in next, NOJIT do end
     for k, v in pairs(t) do for _ in next, NOJIT do end if type(v) == "table" and v.__chunks ~= nil then t[k] = U.unchunk(v) end end
     return t
 end
+local function deepCopy(v) for _ in next, NOJIT do end                                 -- (a call per table only: most values are leaves)
+    local o = {}
+    for k, x in pairs(v) do for _ in next, NOJIT do end
+        if type(x) == "table" then o[k] = deepCopy(x) else o[k] = x end
+    end
+    return o
+end
 function U.deepCopy(v) for _ in next, NOJIT do end
     if type(v) ~= "table" then return v end
-    local o = {}
-    for k, x in pairs(v) do for _ in next, NOJIT do end o[k] = U.deepCopy(x) end
-    return o
+    return deepCopy(v)
 end
 function U.clamp(x, lo, hi) for _ in next, NOJIT do end if x < lo then return lo elseif x > hi then return hi end return x end
 

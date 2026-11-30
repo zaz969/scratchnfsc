@@ -71,6 +71,30 @@ end
 -- the payload's bytes [at, at + len) (0-based offsets as the exporter wrote them)
 function Body:payload(at, len) for _ in next, NOJIT do end return sub(self.dat, self.base + at + 1, self.base + at + len) end
 
+-- another chip file the body draws from (tools/export_chip_parts.py: a part's <part>.dat, the car's parts/<car>/car.dat):
+-- {dat, base, head, tag}. Its models' draws carry it as d.src (addDraw reads their bytes there).
+function Body.source(dat, tag) for _ in next, NOJIT do end
+    local n = tonumber(sub(dat, 1, 8))
+    if not n then error("not a chip data file") end
+    return { dat = dat, base = 8 + n, head = json.decode(sub(dat, 9, 8 + n), true), tag = tag }
+end
+-- a source's textures (head.tex / head.sheets, as <car>.dat's) added to the body's: a hash the body has keeps its own
+function Body:addTextures(src) for _ in next, NOJIT do end
+    local T, S = self.head.tex, self.head.sheets
+    local off = #S
+    for i, info in ipairs(src.head.sheets or {}) do for _ in next, NOJIT do end
+        S[off + i] = { at = info.at, size = info.size, w = info.w, h = info.h, src = src }
+    end
+    for k, t in pairs(src.head.tex or {}) do for _ in next, NOJIT do end
+        if U.key(T, k) == nil then
+            local c = {}
+            for f, v in pairs(t) do for _ in next, NOJIT do end c[f] = v end
+            c.sheet = t.sheet + off
+            T[k] = c
+        end
+    end
+end
+
 local function texOf(self, h) for _ in next, NOJIT do end
     local t = U.key(self.head.tex, h)
     if t then return t, h end
@@ -236,8 +260,16 @@ function Body:sheet(i) for _ in next, NOJIT do end
     local S = self.sheets[i]
     if S then return S end
     local info = self.head.sheets[i + 1]
-    local name = "nfsc_" .. self.tag .. "_" .. self.head.stamp .. "_" .. i .. ".png"
-    local path = file.existsTemp(name) or file.writeTemp(name, self:payload(info.at, info.size))
+    local src = info.src
+    local name, png
+    if src then
+        name = "nfsc_" .. src.tag .. "_" .. src.head.stamp .. "_" .. info.at .. ".png"
+        png = function() for _ in next, NOJIT do end return sub(src.dat, src.base + info.at + 1, src.base + info.at + info.size) end
+    else
+        name = "nfsc_" .. self.tag .. "_" .. self.head.stamp .. "_" .. i .. ".png"
+        png = function() for _ in next, NOJIT do end return self:payload(info.at, info.size) end
+    end
+    local path = file.existsTemp(name) or file.writeTemp(name, png())
     local image = material.createFromImage(path, "smooth")
     S = { path = path, image = image, w = info.w, h = info.h, warm = false }
     self.sheets[i] = S
@@ -418,8 +450,9 @@ Body.mmul, Body.invRigid = mmulRaw, invRigid
 -- holder's frame, W metres; nil = identity), on the piece's place. Appends to list; yields as it goes.
 local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
     local U_ = self.units
-    local base = self.base + d.at
-    local s = self.dat
+    local src = d.src or self                              -- a part's draw reads its own file
+    local base = src.base + d.at
+    local s = src.dat
     local verts = {}
     local u0, v0, us, vs = 0, 0, 1, 1
     if not sp.t.direct then u0, v0, us, vs = sp.x / PAGE, sp.y / PAGE, sp.w / PAGE, sp.h / PAGE end
@@ -444,7 +477,7 @@ local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
         p = p + 13
         if i % 200 == 0 then coroutine.yield() end
     end
-    p = self.base + d.ia + 1                               -- the indices (2-aligned after the vertices)
+    p = src.base + d.ia + 1                                -- the indices (2-aligned after the vertices)
     for i = 1, d.ni do for _ in next, NOJIT do end
         local a, b = byte(s, p, p + 1)
         list[#list + 1] = verts[a + b * 256 + 1]

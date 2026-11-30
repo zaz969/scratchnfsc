@@ -30,10 +30,12 @@ local H = {}
 H.__index = H
 
 -- dat: the whole <set>.dat (tools/export_chip_fe.py); car: the car the HUD reads (the driver's or the proxy)
-function H.new(dat, car, tag) for _ in next, NOJIT do end
+-- (yields between the head's decode and the engine's build when run in a coroutine: H.loader)
+function H.new(dat, car, tag, yielding) for _ in next, NOJIT do end
     local self = setmetatable({}, H)
     local n = tonumber(string.sub(dat, 1, 8))
     self.head = json.decode(string.sub(dat, 9, 8 + n), true)
+    if yielding then coroutine.yield() end
     self.dat, self.base, self.tag = dat, 8 + n, tag or "hud"
     local hd = self.head
     FE.init(hd.index, CAM)
@@ -48,17 +50,29 @@ function H.new(dat, car, tag) for _ in next, NOJIT do end
     return self
 end
 
+-- H.new over two frames: step() returns the HUD once built, else nil
+function H.loader(dat, car, tag) for _ in next, NOJIT do end
+    local out
+    local co = coroutine.create(function() for _ in next, NOJIT do end out = H.new(dat, car, tag, true) end)
+    return { step = function() for _ in next, NOJIT do end
+        if out then return out end
+        coroutine.resume(co)                               -- (Starfall's resume is unprotected: an error goes up)
+        return out
+    end }
+end
+
 local function key(h) for _ in next, NOJIT do end return string.format("%08x", U.u32(h)) end
 
--- the texture's image material, its temp file written here (think) when missing; nil until then
+-- the texture's image material, its temp file written here (think) when missing; nil until then, false for a texture
+-- the set doesn't have (drawn as nothing, never asked again)
 function H:material(h, allowWrite) for _ in next, NOJIT do end
     local k = key(h)
     local m = self.mats[k]
-    if m then return m end
+    if m ~= nil then return m end
     if not allowWrite then return nil end
     local T = self.head.tex.textures
     local t = U.key(T, k) or U.key(T, self.head.tex.defaultalpha)
-    if not t then return nil end
+    if not t then self.mats[k] = false; return false end
     local name = "nfsc_fe_" .. self.head.stamp .. "_" .. k .. ".png"
     local path = file.existsTemp(name)
     if not path then
@@ -80,16 +94,28 @@ function H:frame(car, dt) for _ in next, NOJIT do end
     self:layout()
 end
 -- the textures of self.polys (temp files paced) and the masked polys' places in the render target; the G menu's drawer
--- (nfsc_menucl.lua) shares this and the draw with its own poly list
+-- (nfsc_menucl.lua) shares this and the draw with its own poly list.
+-- The engine keeps an object's polys (o.ro) until the object changes, so a list of the same poly tables as the last
+-- one is the same picture: nothing is laid out, composited or rebuilt for it (chip cost; the draw is unchanged).
 function H:layout() for _ in next, NOJIT do end
-    self.writes = 0
-    for _, p in ipairs(self.polys) do for _ in next, NOJIT do end
-        self:material(p.tex, true)
-        if p.mask then self:material(p.mask, true) end
+    local P, last = self.polys, self.lastPolys
+    if last and not self.pending and #last == #P then
+        local same = true
+        for i = 1, #P do for _ in next, NOJIT do end if P[i] ~= last[i] then same = false; break end end
+        if same then return end
     end
+    self.lastPolys = P
+    self.writes = 0
+    local pending = false
+    for _, p in ipairs(P) do for _ in next, NOJIT do end
+        local m = self:material(p.tex, true)
+        if m == nil then pending = true end
+        if p.mask and self:material(p.mask, true) == nil then pending = true end
+    end
+    self.pending = pending
     -- the masked polys' places in the render target (shelves by their 640 x 480 bounding boxes)
     local x, y, row = 0, 0, 0
-    for _, p in ipairs(self.polys) do for _ in next, NOJIT do end
+    for _, p in ipairs(P) do for _ in next, NOJIT do end
         p.rt = nil
         if p.mask then
             local x0, y0, x1, y1 = 1e9, 1e9, -1e9, -1e9
@@ -103,6 +129,8 @@ function H:layout() for _ in next, NOJIT do end
             end
         end
     end
+    self.rtDirty = true
+    self.batch = nil
 end
 
 -- the FE vertex colour (ARGB, RGB halved) as FEShader uses it
@@ -136,64 +164,101 @@ end
 local function feUV(v) for _ in next, NOJIT do end return v.u, v.v end
 local function maskUV(v) for _ in next, NOJIT do end return v.u2, v.v2 end
 
--- renderoffscreen: the masked polys composited (tex0 x colour, alpha x mask alpha)
+-- renderoffscreen: the masked polys composited (tex0 x colour, alpha x mask alpha), only when the list changed (the
+-- render target keeps its picture) and again every RT_REFRESH seconds in case Source dropped it
+local RT_REFRESH = 2
 function H:offscreen() for _ in next, NOJIT do end
+    local now = timer.realtime()
+    if not self.rtDirty and now - (self.rtAt or 0) < RT_REFRESH then return end
     local any = false
     for _, p in ipairs(self.polys) do for _ in next, NOJIT do end if p.rt then any = true; break end end
-    if not any then return end
+    if not any then self.rtDirty = false; return end
     if not self.rt then
         self.rt = "nfsc_hud_" .. self.tag
         render.createRenderTarget(self.rt)
     end
     render.selectRenderTarget(self.rt)
     render.clearRGBA(0, 0, 0, 0)
+    local all = true
     for _, p in ipairs(self.polys) do for _ in next, NOJIT do end
         local m0, m1 = p.rt and self.mats[key(p.tex)], p.rt and self.mats[key(p.mask)]
         if m0 and m1 then
+            local o = p.rt
+            if not o.v0 then o.v0 = polyVerts(p, 1, 1, o.dx, o.dy, feUV); o.v1 = polyVerts(p, 1, 1, o.dx, o.dy, maskUV) end
             render.overrideBlend(true, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
             render.setMaterial(m0.m)
             render.setRGBA(colour(p.verts[1].color))
-            render.drawPoly(polyVerts(p, 1, 1, p.rt.dx, p.rt.dy, feUV))
+            render.drawPoly(o.v0)
             render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ZERO, BLEND.SRC_ALPHA, BLENDFUNC.ADD)
             render.setMaterial(m1.m)
             render.setRGBA(255, 255, 255, 255)
-            render.drawPoly(polyVerts(p, 1, 1, p.rt.dx, p.rt.dy, maskUV))
-            p.composed = true
-        end
+            render.drawPoly(o.v1)
+            if not p.composed then p.composed = true; self.batch = nil end
+        elseif p.rt then all = false end
     end
     render.overrideBlend(false)
     render.selectRenderTarget()
+    self.rtDirty = not all                                 -- textures still loading: composite again next frame
+    self.rtAt = now
 end
 
--- drawhud: every poly in submission order
-function H:draw() for _ in next, NOJIT do end
-    local W, Hh = render.getResolution()
+-- the draw list for a screen size: per poly its blend, texture (material or the render target), colour and screen
+-- vertices, made once per laid-out list; the draw then sets only what changes from one poly to the next
+function H:buildBatch(W, Hh) for _ in next, NOJIT do end
     local sx, sy = W / 640, Hh / 480
+    local B = { W = W, H = Hh }
     for _, p in ipairs(self.polys) do for _ in next, NOJIT do end
         local m = self.mats[key(p.tex)]
         if m then
             if p.mask then
                 if p.rt and p.composed then
-                    blend(m.state.blend or 1)
-                    render.setRenderTargetTexture(self.rt)
-                    render.setRGBA(255, 255, 255, 255)
                     local dx, dy = p.rt.dx, p.rt.dy
-                    render.drawPoly(polyVerts(p, sx, sy, 0, 0, function(v) for _ in next, NOJIT do end return (v.x + dx) / RT_SIZE, (v.y + dy) / RT_SIZE end))
+                    if p.rt.W ~= W or p.rt.H ~= Hh then p.rt.dc = nil end
+                    p.rt.W, p.rt.H = W, Hh
+                    p.rt.dc = p.rt.dc or { blend = m.state.blend or 1, rt = true, r = 255, g = 255, b = 255, a = 255,
+                        v = polyVerts(p, sx, sy, 0, 0, function(v) for _ in next, NOJIT do end return (v.x + dx) / RT_SIZE, (v.y + dy) / RT_SIZE end) }
+                    B[#B + 1] = p.rt.dc
                 end
             else
-                blend(m.state.blend or 1)
-                render.setMaterial(m.m)
-                render.setRGBA(colour(p.verts[1].color))
-                render.drawPoly(polyVerts(p, sx, sy, 0, 0, feUV))
+                local d = p.dc                                 -- kept on the poly (the engine keeps unchanged polys)
+                if not d or d.W ~= W or d.H ~= Hh or d.mat ~= m.m then
+                    local r, g, b, a = colour(p.verts[1].color)
+                    d = { W = W, H = Hh, blend = m.state.blend or 1, mat = m.m, r = r, g = g, b = b, a = a, v = polyVerts(p, sx, sy, 0, 0, feUV) }
+                    p.dc = d
+                end
+                B[#B + 1] = d
             end
         end
+    end
+    return B
+end
+
+-- drawhud: every poly in submission order
+function H:draw() for _ in next, NOJIT do end
+    local W, Hh = render.getResolution()
+    local B = self.batch
+    if not B or B.W ~= W or B.H ~= Hh then B = self:buildBatch(W, Hh); self.batch = B end
+    local curBlend, curTex, cr, cg, cb, ca = nil, nil, -1, -1, -1, -1
+    local rt = self.rt
+    for i = 1, #B do for _ in next, NOJIT do end
+        local d = B[i]
+        if d.blend ~= curBlend then blend(d.blend); curBlend = d.blend end
+        local tex = d.rt and rt or d.mat
+        if tex ~= curTex then
+            if d.rt then render.setRenderTargetTexture(rt) else render.setMaterial(d.mat) end
+            curTex = tex
+        end
+        if d.r ~= cr or d.g ~= cg or d.b ~= cb or d.a ~= ca then
+            render.setRGBA(d.r, d.g, d.b, d.a); cr, cg, cb, ca = d.r, d.g, d.b, d.a
+        end
+        render.drawPoly(d.v)
     end
     render.overrideBlend(false)
 end
 
 function H:destroy() for _ in next, NOJIT do end
     if self.rt then pcall(render.destroyRenderTarget, self.rt) end
-    self.mats, self.polys = {}, {}
+    self.mats, self.polys, self.lastPolys, self.batch = {}, {}, nil, nil
 end
 
 return H

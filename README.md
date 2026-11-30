@@ -9,10 +9,10 @@ the code from `nfsc/lua/` here when it's uploaded; the car data downloads while 
 - `nfsc_chip.lua`: the one file to share (`tools/sf_build.py --remote`).
 - `nfsc/lua/<name>.lua`: the chip's code (built copies of `chassis_port/starfall/*.lua`; always the newest, unversioned).
 
-- `nfsc/<version>/<car>.json`: the car's physics, camera and render numbers (`tools/export_car.py`).
-- `nfsc/<version>/<car>.dat`: the car's body for the chip (`tools/export_chip.py`).
-- `nfsc/<version>/hud.dat`: the in-drive HUD's FEng data (`tools/export_chip_fe.py`).
-- `nfsc/<version>/cars.json`: the car names.
+- `nfsc/data/<car>.json`: the car's physics, camera and render numbers (`tools/export_car.py`).
+- `nfsc/data/<car>.dat`: the car's body for the chip (`tools/export_chip.py`).
+- `nfsc/data/hud.dat`: the in-drive HUD's FEng data (`tools/export_chip_fe.py`).
+- `nfsc/data/cars.json`: the car names.
 
-Files are served raw; a data change goes into a new version folder and `BASE` in `nfsc/lua/nfsc_main.lua` is bumped with it
-(raw.githubusercontent.com caches by address, clients keep temp files by name).
+Files are served raw from `nfsc/data/`, which is updated in place (git keeps the history). raw.githubusercontent.com caches
+for up to 5 minutes after a push; the chip's temp-file names carry each file's export stamp.

@@ -259,9 +259,13 @@ function CarRender:update(dT) for _ in next, NOJIT do end
     self:bodyMatrix()                                      -- 0x7AF0F0
     self:visualSteer(dT, p)                                -- 0x7C01F0
     self:wheelMatrices(dT, speed, p)                       -- 0x7C1090
-    self:slipShake(speed, p)                               -- 0x7C0480
-    self:lean(dT, p)                                       -- 0x7C0C80
-    self:engineShake(dT, p)                                -- 0x7C0730
+    -- lite (the chip's watchers and passengers: CHIP DEVIATION, cost): the car's place and its wheels only; the slip
+    -- shake, lean and engine shake stay at their zero start, so 0x7C1B10 adds just the ride height
+    if not self.lite then
+        self:slipShake(speed, p)                           -- 0x7C0480
+        self:lean(dT, p)                                   -- 0x7C0C80
+        self:engineShake(dT, p)                            -- 0x7C0730
+    end
     self:applyLean()                                       -- 0x7C1B10
     self:effects(p, dT)                                    -- 0x7D5DF0
     return self.block

@@ -183,7 +183,10 @@ function M:path(v) for _ in next, NOJIT do end
     local list = f.head.kind == "gin" and f.head.loops or f.head.samples
     local rec = list[v.idx + 1]
     if not rec then v.dead = true; return nil end
-    local name = "nfsc_snd_" .. string.gsub(v.file, "[^%w]", "_") .. "_" .. v.idx .. ".wav"
+    -- the export stamp (or, for files baked without one, the file and sample sizes) keeps an updated file from meeting
+    -- an older temp copy: the hosted data folder is updated in place
+    local ver = f.head.stamp or (#f.dat .. "_" .. rec.size)
+    local name = "nfsc_snd_" .. string.gsub(v.file, "[^%w]", "_") .. "_" .. ver .. "_" .. v.idx .. ".wav"
     local p = file.existsTemp(name)
     if p then return p end
     if self.writes >= WRITES then return nil end
