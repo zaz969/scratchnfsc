@@ -284,8 +284,8 @@ end
 -- data), the proxy / render state / draw info made anew and the controller's sim restarted from its last snapshot.
 local function applyLook(L, preview) for _ in next, NOJIT do end
     local changed, rideChanged = Menu.applyLook(state.body.body, L, CUST)
-    if changed then state.body:invalidate() end
-    if rideChanged then state.info = drawInfo() end
+    if changed then state.body:invalidate(); state.bodyWork = true end
+    if rideChanged then state.info = drawInfo(); state.bodyWork = true end
     if L.slots and state.parts then state.parts:set(L.slots) end         -- the body's parts (applied as their files arrive)
     if preview or Menu.samePairs(L.pairs, state.pairs) then return end
     local ok, phys = pcall(NFSC.applyPerformance, state.stockPhys, L.pairs)
@@ -295,7 +295,7 @@ local function applyLook(L, preview) for _ in next, NOJIT do end
     state.proxy = NFSC.Car.new(phys, { ground = ground })
     state.rend = R.CarRender.new(phys, state.proxy)
     state.rend.lite = true
-    state.info = drawInfo()
+    state.info = drawInfo(); state.bodyWork = true
     state.rcam, state.rsim, state.sim = nil, nil, nil
 end
 -- CHIP DEVIATION (cost): closing the menu applies its record over the next frames, one part a frame (the look, the
@@ -603,6 +603,20 @@ local function setView(C) for _ in next, NOJIT do end
     view.znear = C.near * UNITS
 end
 
+-- the car draw for this client's eye and the body built / placed from it
+local function bodyTick(rend, vw) for _ in next, NOJIT do end
+    vw = vw or eyeView(rend)
+    local list = DR.draw(state.info, vw, rend)
+    if #list > 0 then
+        -- the body pivot at the draw's body matrix (every slot entry's matrix is Md or a fixed offset of it)
+        local M = rend.block.M
+        for _, e in ipairs(list) do for _ in next, NOJIT do end if e.wheel == nil and e.tip == nil and e.slot ~= 0x2D then M = e.matrix; break end end
+        state.posePrev = state.poseCur
+        state.poseCur = poseOf(M)
+        state.body:think(list, M, state.pivot, rend.pkt and rend.pkt.lightsOn or 0)
+        state.bodyWork = not state.body.settled
+    end
+end
 -- one render tick: the car draw for this client's eye and the body built / placed from it, the HUD's frame
 local function renderTick(c, rend, cam, dt) for _ in next, NOJIT do end
     if riding() and cam then
@@ -619,15 +633,7 @@ local function renderTick(c, rend, cam, dt) for _ in next, NOJIT do end
         local w = select(1, render.getResolution())
         vw.F = (floor(w) / 2) / math.tan(math.rad(view.fov) / 2)
     end
-    local list = DR.draw(state.info, vw, rend)
-    if #list > 0 then
-        -- the body pivot at the draw's body matrix (every slot entry's matrix is Md or a fixed offset of it)
-        local M = rend.block.M
-        for _, e in ipairs(list) do for _ in next, NOJIT do end if e.wheel == nil and e.tip == nil and e.slot ~= 0x2D then M = e.matrix; break end end
-        state.posePrev = state.poseCur
-        state.poseCur = poseOf(M)
-        state.body:think(list, M, state.pivot, rend.pkt and rend.pkt.lightsOn or 0)
-    end
+    bodyTick(rend, vw)
     soundTick(c, rend, cam, dt)
     state.sndTicked = true
     if riding() and not state.menu then
@@ -705,6 +711,9 @@ local function frame() for _ in next, NOJIT do end
             end
             alpha = U.clamp(sim.acc / sim.dt, 0, 1)
         else alpha = 1 end
+        -- the car at rest (the physics stopped, e.g. in the G menu): the body still takes a new look or parts, built
+        -- and shown from the last render state
+        if (state.rest >= REST_T or sim.sumScaled == 0) and state.bodyWork then bodyTick(state.rendDriver) end
     else
         state.sim = nil
         local L = state.snaps
@@ -789,7 +798,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         state.partsAt = timer.realtime()
         local ok, changed = pcall(state.parts.frame, state.parts)
         if not ok then say("the car's parts failed: " .. tostring(changed)); state.parts.pending = false
-        elseif changed then state.info = drawInfo() end
+        elseif changed then state.info = drawInfo(); state.bodyWork = true end
     end
     -- 5.9 frame gate: past LOAD_STOP nothing runs but the controller's physics (a frame without it would freeze the car
     -- for everyone)
