@@ -26,6 +26,7 @@ local CUST = require("nfsc_custom.lua")
 local Sound = require("nfsc_sound.lua")
 local PERF = require("nfsc_perf.lua")
 local Post = require("nfsc_post.lua")
+local PX = require("nfsc_particles.lua")
 
 local f32, trunc = U.f32, U.trunc
 local sqrt, abs, floor, atan2, atan = math.sqrt, math.abs, math.floor, math.atan2, math.atan
@@ -279,6 +280,62 @@ local function levelsOf() for _ in next, NOJIT do end
     local up = state.stockPhys.upgrades
     if not up or not state.pairs then local z = {}; for i = 0, 6 do for _ in next, NOJIT do end z[i] = 0 end; return z end
     return PERF.installedLevels(up, state.pairs)
+end
+-- car particle effects (nfsc_particles.lua, SPEC 29; materials only, PORT_EXCEPTIONS 21): post/fx.json and its three
+-- images (tools/export_chip_fx.py); one ParticleSystem per car, attached to both render states (driver / watcher)
+local D3D2BLEND = { [1] = "ZERO", [2] = "ONE", [3] = "SRC_COLOR", [4] = "ONE_MINUS_SRC_COLOR", [5] = "SRC_ALPHA",
+    [6] = "ONE_MINUS_SRC_ALPHA", [7] = "DST_ALPHA", [8] = "ONE_MINUS_DST_ALPHA", [9] = "DST_COLOR", [10] = "ONE_MINUS_DST_COLOR" }
+state.fx = { mats = {} }
+local function fxLoad() for _ in next, NOJIT do end
+    local F = state.fx
+    if F.ready then return true end
+    local function get(f) for _ in next, NOJIT do end local ok, s = pcall(want, f); if ok then return s end return nil end
+    if not F.data then
+        local s = get("post/fx.json"); if not s then return false end
+        F.data = json.decode(s, true); return false
+    end
+    for _, k in ipairs({ "fx.png", "fx_trail.png", "fx_trail3.png" }) do for _ in next, NOJIT do end
+        if not F.mats[k] then
+            local b = get("post/" .. k); if not b then return false end
+            local path = file.existsTemp("nfsc_" .. k) and ("nfsc_" .. k) or file.writeTemp("nfsc_" .. k, b)
+            F.mats[k] = material.createFromImage(path, "smooth nocull")
+            return false
+        end
+    end
+    F.blend = {}
+    for k, w in pairs(F.data.trails) do for _ in next, NOJIT do end
+        F.blend[k] = { BLEND[D3D2BLEND[bit.band(bit.rshift(w, 4), 0xF)] or "ONE"], BLEND[D3D2BLEND[bit.band(bit.rshift(w, 8), 0xF)] or "ZERO"] }
+    end
+    F.ready = true
+    return true
+end
+-- fxAttach (index.html): the node lists from the draw info's exhaust markers; again for a new draw info
+local function fxAttach() for _ in next, NOJIT do end
+    local F = state.fx
+    if not F.ready or not state.info or not state.phys then return end
+    if not F.P then
+        local keys = F.data.ecar[state.phys.ecar.collection]
+        if not keys then F.off = true; return end
+        F.P, F.keys = PX.ParticleSystem(F.data), keys
+    end
+    if F.off then return end
+    local lv = levelsOf()
+    local T
+    for _, t in ipairs(state.stockPhys.upgrades and state.stockPhys.upgrades.types or {}) do for _ in next, NOJIT do end if t.type == 4 then T = t end end
+    for _, rd in ipairs({ state.rend, state.rendDriver }) do for _ in next, NOJIT do end
+        if rd and rd.fxInfo ~= state.info then
+            rd:attachEffects(F.P, F.keys, state.info, { level = lv[4] or 0, max = T and T.max or 0 }, PX)
+            rd.fxInfo = state.info
+        end
+    end
+end
+-- 0x75B210 before the conns (0x75B2E0); a failure turns the effects off (they are not worth the chip)
+local function fxUpdate(rd, dt) for _ in next, NOJIT do end
+    local F = state.fx
+    if F.off or not F.P or rd.particles ~= F.P then return end
+    local ok, err = pcall(F.P.update, F.P, dt)
+    if not ok then F.off = true; rd.particles = nil; say("particle effects stopped: " .. tostring(err)) end
+    if NFSC_MOCK and ok then state.fxMax = math.max(state.fxMax or 0, F.P:count()) end
 end
 local function soundTick(c, rend, cam, dt) for _ in next, NOJIT do end
     if not soundOK() then return end
@@ -866,7 +923,7 @@ local function frame() for _ in next, NOJIT do end
             end
             sim:advance(fdt)                               -- 0x761150([0xA99A5C])
             if sim.sumScaled > 0 then
-                rd:worldUpdate(sim.sumScaled); rd:update(sim.sumScaled)
+                rd:worldUpdate(sim.sumScaled); fxUpdate(rd, sim.sumScaled); rd:update(sim.sumScaled)
                 state.cam:frame(sim.sumReal)
                 renderTick(c, rd, state.cam, sim.sumScaled)
             end
@@ -899,6 +956,7 @@ local function frame() for _ in next, NOJIT do end
             rend.frameDt = tdt
             rend:simStep(tdt)
             rend:worldUpdate(tdt)
+            fxUpdate(rend, tdt)
             rend:update(tdt)
             -- a rider sees through the chase camera too: the game's camera on the proxy, its clock the playback time
             local cam
@@ -938,6 +996,7 @@ local function unloadCar() for _ in next, NOJIT do end
     if state.body then pcall(state.body.destroy, state.body) end
     if state.pivot and state.pivot:isValid() then state.pivot:remove() end
     if state.hud then pcall(state.hud.destroy, state.hud) end
+    state.fx.P, state.fx.keys, state.fx.off = nil, nil, false
     local old = string.lower(state.car)
     for f in pairs(state.arrived) do for _ in next, NOJIT do end
         if string.sub(f, 1, 6) == "parts/" or f == "vinyl/" .. old .. ".json" then state.arrived[f] = nil end
@@ -1020,6 +1079,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     -- for everyone)
     state.level = loadLevel()
     if state.info and hasPermission("file.writeTemp") and state.post:load() then state.post:setCar(state.info) end
+    if state.info and hasPermission("file.writeTemp") and fxLoad() then fxAttach() end
     if load > LOAD_STOP and not controlling() then return end
     local ok, err = xpcall(frame, function(e, tb) for _ in next, NOJIT do end return tostring(e) .. "\n" .. tostring(tb or debug.traceback()) end)
     if not ok then hook.remove("think", "nfsc_cl"); error(err) end
@@ -1055,6 +1115,18 @@ hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d
     local v = c.body and c.body.vel or { 0, 0, 0 }
     state.post:drawFlares({ pivot = state.pivot, L = rend.pkt and rend.pkt.lightsOn or 0, B = rend.pkt and rend.pkt.lightsBroken or 0,
         t = state.playT or 0, speed = sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]), nos = c.engine and c.engine.nosOn >= 1 })
+    local F = state.fx
+    if F.P and not F.off and state.origin then
+        local setup = render.getViewSetup()
+        local a, o = setup.angles, state.origin
+        local function w(x) for _ in next, NOJIT do end return { x[1], x[2], x[3] } end
+        local vw = { eye = { (setup.origin[1] - o[1]) / UNITS, (setup.origin[2] - o[2]) / UNITS, (setup.origin[3] - o[3]) / UNITS },
+            fwd = w(a:getForward()), right = w(a:getRight()), up = w(a:getUp()) }
+        local trail = state.menu and "fx_trail3.png" or "fx_trail.png"           -- game state 3 in the menu, else 6
+        local mats = { sprite = F.mats["fx.png"], trail = F.mats[trail], trailBlend = F.blend[trail] }
+        local ok, n = pcall(F.P.draw, F.P, vw, mats, function(x, y, z) for _ in next, NOJIT do end return worldOf({ x, y, z }) end)
+        if ok then state.fxQuads = n else render.overrideBlend(false); F.off = true; say("particle effects stopped: " .. tostring(n)) end
+    end
 end)
 hook.add("calcview", "nfsc_camera", function() for _ in next, NOJIT do end
     if state.menu and state.poseCur then
