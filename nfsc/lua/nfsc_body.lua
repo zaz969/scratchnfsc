@@ -701,9 +701,9 @@ function Body:showSet(set, pivot) for _ in next, NOJIT do end
         local made = {}
         for _, m in ipairs(g.meshes) do for _ in next, NOJIT do end
             local h = holograms.create(parent:getPos(), parent:getAngles(), HOLO_MODEL)
+            h:setRenderBounds(-size, size)
             h:setMesh(m)
             h:setMeshMaterial(self.mats[g.mat])
-            h:setRenderBounds(-size, size)
             h:setParent(parent)
             if g.kind == "blend" or g.kind == "add" then h:setRenderGroup(RENDERGROUP.TRANSLUCENT) end
             self.holos[#self.holos + 1] = h
