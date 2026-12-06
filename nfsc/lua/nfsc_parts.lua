@@ -295,7 +295,26 @@ local function startVinyl(self, L) for _ in next, NOJIT do end
 end
 -- a slice of the compositor job (cl think, every frame while there is one): load = the chip's CPU share
 local VJOB_SLICE = 0.004
+local VJOB_DEBOUNCE = 0.15                                  -- one picture swap (a sheet upload) per this many seconds while keys are held
+local function vinylApply(self, res) for _ in next, NOJIT do end
+    -- the composite in place: ride +0x48's texture and the tables with / without layers
+    if res.png then self.body:imageTexture(res.dest, res.png, SKIN, SKIN) else self.body:imageTexture(res.dest, nil) end
+    local prev = self.vinylState
+    self.vinylState = { on = res.on, list = res.list }
+    self.pending = true
+    self.vApplied = timer.systime()
+    -- layers still on, only the picture changed: the body's pieces take the new texture, no rebuild
+    if not (prev and prev.on and res.on and prev.list == res.list and self.body:recolour()) then
+        self.vinylVer = (self.vinylVer or 0) + 1
+    end
+end
 function M:tick(load) for _ in next, NOJIT do end
+    local held = self.vHeld                                -- a finished result waiting out the debounce (a newer job drops it)
+    if held then
+        if self.vjob then self.vHeld = nil
+        elseif timer.systime() - (self.vApplied or -1) >= VJOB_DEBOUNCE then self.vHeld = nil; vinylApply(self, held) end
+        return
+    end
     local co = self.vjob
     if not co then return end
     local slice = U.slice(VJOB_SLICE)
@@ -306,15 +325,7 @@ function M:tick(load) for _ in next, NOJIT do end
             self.vjob = nil
             local res = self.vjobResult
             if not res or res.co ~= co then return end
-            -- the composite in place: ride +0x48's texture and the tables with / without layers
-            if res.png then self.body:imageTexture(res.dest, res.png, SKIN, SKIN) else self.body:imageTexture(res.dest, nil) end
-            local prev = self.vinylState
-            self.vinylState = { on = res.on, list = res.list }
-            self.pending = true
-            -- layers still on, only the picture changed: the body's pieces take the new texture, no rebuild
-            if not (prev and prev.on and res.on and prev.list == res.list and self.body:recolour()) then
-                self.vinylVer = (self.vinylVer or 0) + 1
-            end
+            if timer.systime() - (self.vApplied or -1) >= VJOB_DEBOUNCE then vinylApply(self, res) else self.vHeld = res end
             return
         end
     end
