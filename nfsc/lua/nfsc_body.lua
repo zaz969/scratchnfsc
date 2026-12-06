@@ -572,53 +572,83 @@ local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
     if not sp.direct then u0, v0, us, vs = sp.x / PAGE, sp.y / PAGE, sp.w / PAGE, sp.h / PAGE end
     local r1, r2, r3, r5, r6, r7, r9, r10, r11, t1, t2, t3 = 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0
     if R then r1, r2, r3, r5, r6, r7, r9, r10, r11, t1, t2, t3 = R[1], R[2], R[3], R[5], R[6], R[7], R[9], R[10], R[11], R[13], R[14], R[15] end
-    local p = base + 1
     local MD = d.morphD                                    -- Autosculpt: the base solid's offsets (nfsc_sculpt.lua geometry)
-    local pp = MD and (src.base + d.prov + 1)
-    for i = 1, d.nv do for _ in next, NOJIT do end
-        local x0, x1, y0, y1, z0, z1, nx, ny, nz, a0, a1, b0, b1 = byte(s, p, p + 12)
-        local x, y, z = POS16[x0 + x1 * 256], POS16[y0 + y1 * 256], POS16[z0 + z1 * 256]
-        local nx, ny, nz = NRM8[nx], NRM8[ny], NRM8[nz]
-        local du, dv = 0, 0
-        if MD then
-            -- the vertex's sources (3 x u32 group vertex, 2 x u16 weights / 65535) and their offsets, weighted
+    -- what the file says about this draw never changes: decoded once into flat arrays (8 numbers a vertex: model-space
+    -- position, normal, uv; 6 for a morph draw's sources: 3 group vertices and their weights) and the index list
+    local BC, IX = d._bc, d._ix
+    if not BC then
+        BC, IX = {}, {}
+        local p, k = base + 1, 0
+        for i = 1, d.nv do for _ in next, NOJIT do end
+            local x0, x1, y0, y1, z0, z1, nx, ny, nz, a0, a1, b0, b1 = byte(s, p, p + 12)
+            BC[k + 1], BC[k + 2], BC[k + 3] = POS16[x0 + x1 * 256], POS16[y0 + y1 * 256], POS16[z0 + z1 * 256]
+            BC[k + 4], BC[k + 5], BC[k + 6] = NRM8[nx], NRM8[ny], NRM8[nz]
+            BC[k + 7], BC[k + 8] = UV16[a0 + a1 * 256], UV16[b0 + b1 * 256]
+            k = k + 8; p = p + 13
+            if i % 400 == 0 then coroutine.yield() end
+        end
+        p = src.base + d.ia + 1                            -- the indices (2-aligned after the vertices)
+        for i = 1, d.ni do for _ in next, NOJIT do end
+            local a, b = byte(s, p, p + 1)
+            IX[i] = a + b * 256 + 1
+            p = p + 2
+            if i % 1200 == 0 then coroutine.yield() end
+        end
+        d._bc, d._ix = BC, IX
+    end
+    local MC = MD and d._mc
+    if MD and not MC then
+        MC = {}
+        local pp, k = src.base + d.prov + 1, 0
+        for i = 1, d.nv do for _ in next, NOJIT do end
+            -- the vertex's sources (3 x u32 group vertex, 2 x u16 weights / 65535)
             local b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16 = byte(s, pp, pp + 15)
-            local i0 = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
-            local i1, i2 = b5 + b6 * 256 + b7 * 65536 + b8 * 16777216, b9 + b10 * 256 + b11 * 65536 + b12 * 16777216
             local w1, w2 = (b13 + b14 * 256) / 65535, (b15 + b16 * 256) / 65535
-            pp = pp + 16
+            MC[k + 1] = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+            MC[k + 2] = b5 + b6 * 256 + b7 * 65536 + b8 * 16777216
+            MC[k + 3] = b9 + b10 * 256 + b11 * 65536 + b12 * 16777216
+            MC[k + 4], MC[k + 5], MC[k + 6] = 1 - w1 - w2, w1, w2
+            k = k + 6; pp = pp + 16
+            if i % 400 == 0 then coroutine.yield() end
+        end
+        d._mc = MC
+    end
+    local k, m = 0, 0
+    for i = 1, d.nv do for _ in next, NOJIT do end
+        local x, y, z, nx, ny, nz = BC[k + 1], BC[k + 2], BC[k + 3], BC[k + 4], BC[k + 5], BC[k + 6]
+        local u, v = BC[k + 7], BC[k + 8]
+        k = k + 8
+        if MD then
+            -- the sources' offsets, weighted
             local c1, c2, c3, c4, c5, c6, c7, c8, hit = 0, 0, 0, 0, 0, 0, 0, 0, false
             for q = 1, 3 do for _ in next, NOJIT do end
-                local vi, w = i0, 1 - w1 - w2
-                if q == 2 then vi, w = i1, w1 elseif q == 3 then vi, w = i2, w2 end
-                local dd = w ~= 0 and MD[vi]
+                local w = MC[m + 3 + q]
+                local dd = w ~= 0 and MD[MC[m + q]]
                 if dd then
                     hit = true
                     c1, c2, c3, c4 = c1 + w * dd[1], c2 + w * dd[2], c3 + w * dd[3], c4 + w * dd[4]
                     c5, c6, c7, c8 = c5 + w * dd[5], c6 + w * dd[6], c7 + w * dd[7], c8 + w * dd[8]
                 end
             end
+            m = m + 6
             if hit then
                 x, y, z = x + c1, y + c2, z + c3
                 nx, ny, nz = nx + c4, ny + c5, nz + c6
                 local l = sqrt(nx * nx + ny * ny + nz * nz)
                 if l > 0 then nx, ny, nz = nx / l, ny / l, nz / l end
-                du, dv = c7, c8
+                u, v = clamp01(u + c7), clamp01(v + c8)
+                if c7 == 0 and c8 == 0 then u, v = BC[k - 1], BC[k] end   -- (du = dv = 0: no clamp, as before)
             end
         end
-        local wx, wy, wz = x * r1 + y * r5 + z * r9 + t1, x * r2 + y * r6 + z * r10 + t2, x * r3 + y * r7 + z * r11 + t3
-        local mx, my, mz = nx * r1 + ny * r5 + nz * r9, nx * r2 + ny * r6 + nz * r10, nx * r3 + ny * r7 + nz * r11
-        local u, v = UV16[a0 + a1 * 256] + du, UV16[b0 + b1 * 256] + dv
-        if du ~= 0 or dv ~= 0 then u, v = clamp01(u), clamp01(v) end
-        verts[i] = { pos = Vector(wx * U_, wy * U_, wz * U_), normal = Vector(mx, my, mz), u = u0 + u * us, v = v0 + v * vs }
-        p = p + 13
+        verts[i] = { pos = Vector((x * r1 + y * r5 + z * r9 + t1) * U_, (x * r2 + y * r6 + z * r10 + t2) * U_, (x * r3 + y * r7 + z * r11 + t3) * U_),
+            normal = Vector(nx * r1 + ny * r5 + nz * r9, nx * r2 + ny * r6 + nz * r10, nx * r3 + ny * r7 + nz * r11),
+            u = u0 + u * us, v = v0 + v * vs }
         if i % 200 == 0 then coroutine.yield() end
     end
-    p = src.base + d.ia + 1                                -- the indices (2-aligned after the vertices)
+    local n = #list
     for i = 1, d.ni do for _ in next, NOJIT do end
-        local a, b = byte(s, p, p + 1)
-        list[#list + 1] = verts[a + b * 256 + 1]
-        p = p + 2
+        n = n + 1
+        list[n] = verts[IX[i]]
         if i % 600 == 0 then coroutine.yield() end
     end
 end
