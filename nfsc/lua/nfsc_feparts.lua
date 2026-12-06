@@ -13,13 +13,22 @@ local floor = math.floor
 
 local M = {}
 
+local bmemo = {}                                            -- name -> hash (pure, finite set of names)
 local function bhash(s) for _ in next, NOJIT do end                                    -- 0x471050 (bytes & 0xFF)
+    local m = bmemo[s]; if m then return m end
     local h = 0xFFFFFFFF
     for i = 1, #s do for _ in next, NOJIT do end h = u32(U.imul(h, 33) + string.byte(s, i)) end
+    bmemo[s] = h
     return h
 end
 -- Attrib hash (Jenkins lookup2, init 0xABCDEF00; tools/vlthash.py)
+local vmemo, vltHash0 = {}, nil
 local function vltHash(str) for _ in next, NOJIT do end
+    local m = vmemo[str]; if m then return m end
+    m = vltHash0(str); vmemo[str] = m
+    return m
+end
+function vltHash0(str) for _ in next, NOJIT do end
     local k = { string.byte(str, 1, -1) }
     local n = #k
     local a, b, c, i, L = 0x9E3779B9, 0x9E3779B9, 0xABCDEF00, 0, n

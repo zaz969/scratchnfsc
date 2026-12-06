@@ -1333,12 +1333,17 @@ end
 
 -- ---------------------------------------------------------------- fonts and text
 function Renderer:font(h) for _ in next, NOJIT do end                                 -- 0x585B30 (list newest first, alias 0xA5E5C8)
-    local FL = self.E.data.fonts
+    local memo = self._fontMemo                           -- hash -> prepared font (or false), fonts never change
+    if not memo then memo = {}; self._fontMemo = memo end
+    local m = memo[h]
+    if m ~= nil then return m or nil end
+    local FL, h0 = self.E.data.fonts, h
     for _ = 1, 4 do for _ in next, NOJIT do end
         local f = find(FL, function(x) for _ in next, NOJIT do end return u32(x.hash) == u32(h) end)
-        if f then return self:prepFont(f) end
-        if u32(h) == 0x9583AA1A then h = 0x5B9D88B9 else return nil end
+        if f then m = self:prepFont(f); memo[h0] = m; return m end
+        if u32(h) == 0x9583AA1A then h = 0x5B9D88B9 else break end
     end
+    memo[h0] = false
     return nil
 end
 function Renderer:prepFont(f) for _ in next, NOJIT do end

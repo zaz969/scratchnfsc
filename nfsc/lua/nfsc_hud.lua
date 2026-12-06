@@ -16,9 +16,12 @@ local gI, gF, sI, sF = FE.gI, FE.gF, FE.sI, FE.sF
 
 local M = {}
 
+local bmemo = {}                                            -- name -> hash (pure, finite set of names)
 local function bhash(s) for _ in next, NOJIT do end                                    -- 0x471050 bStringHash
+    local m = bmemo[s]; if m then return m end
     local h = 0xFFFFFFFF
     for i = 1, #s do for _ in next, NOJIT do end h = u32(U.imul(h, 33) + string.byte(s, i)) end
+    bmemo[s] = h
     return h
 end
 M.bhash = bhash

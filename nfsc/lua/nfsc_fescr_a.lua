@@ -18,19 +18,25 @@ local abs, floor = math.abs, math.floor
 local function notPorted(what) for _ in next, NOJIT do end error("FE screens: " .. what .. " reached, not ported", 2) end
 S.notPorted = notPorted
 -- 0x5EA6A0 FEng hash: seed -1, h*33 + upper-cased byte
+local fmemo = {}                                            -- name -> hash (pure, finite set of names)
 local function fhash(s) for _ in next, NOJIT do end
+    local m = fmemo[s]; if m then return m end
     local h = 0xFFFFFFFF
     for i = 1, #s do for _ in next, NOJIT do end
         local b = string.byte(s, i)
         if b >= 0x61 and b <= 0x7A then b = b - 0x20 end
         h = u32(U.imul(h, 33) + b)
     end
+    fmemo[s] = h
     return h
 end
 -- 0x471050 bStringHash: seed -1, h*33 + byte
+local bmemo = {}                                            -- name -> hash (pure, finite set of names)
 local function bhash(s) for _ in next, NOJIT do end
+    local m = bmemo[s]; if m then return m end
     local h = 0xFFFFFFFF
     for i = 1, #s do for _ in next, NOJIT do end h = u32(U.imul(h, 33) + string.byte(s, i)) end
+    bmemo[s] = h
     return h
 end
 S.fhash, S.bhash = fhash, bhash
