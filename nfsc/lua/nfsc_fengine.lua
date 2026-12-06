@@ -1403,6 +1403,17 @@ end
 -- t: 0-based code arrays as the JS's (t[i] for i = 0..n-1 is t.c[i + 1]); helpers on {c = codes}
 local function at(t, i) for _ in next, NOJIT do end return t[i + 1] or 0 end
 function Renderer:width(f, t, fl, maxw, wrap) for _ in next, NOJIT do end              -- 0x586150(text, flags, maxw, wrap)
+    -- a function of the code array, the font, flag 0x20 and (maxw, wrap): kept on the array (strings share arrays)
+    local key = (band(fl, 0x20) ~= 0 and 1 or 0) + 2 * (wrap ~= 0 and 1 or 0) + 4 * u32(maxw)
+    local M = t._wm
+    if not M then M = setmetatable({}, { __mode = "k" }); t._wm = M end
+    local F = M[f]
+    if not F then F = {}; M[f] = F end
+    local v = F[key]
+    if v == nil then v = self:widthOf(f, t, fl, maxw, wrap); F[key] = v end
+    return v
+end
+function Renderer:widthOf(f, t, fl, maxw, wrap) for _ in next, NOJIT do end
     local w, lastSpace = 0, 0
     local i = 0
     while i < #t and t[i + 1] ~= 0 do for _ in next, NOJIT do end
@@ -1453,17 +1464,33 @@ function Renderer:height(f, t, lead, fl, maxw, wrap) for _ in next, NOJIT do end
     return f32(h + f.lineF)
 end
 -- 0x5918F0: the label's language string unless flag 2; else the raw text ("UNLOCALIZED" 0x136E857F when not empty)
+local CODES = {}                                            -- string -> its code array (never changed by the callers)
+local function codesOf(s) for _ in next, NOJIT do end
+    local c = CODES[s]
+    if not c then c = codes(s); CODES[s] = c end
+    return c
+end
 function Renderer:text(o) for _ in next, NOJIT do end
-    local S, slots = self.E.data.strings, self.E.data.languageSlots or { "Global", "Frontend" }
+    local E = self.E
+    local L = self._look                                    -- label hash -> the language string (or false), per renderer
+    if not L then L = {}; self._look = L end
     local function look(h) for _ in next, NOJIT do end
-        local k = string.format("%08x", u32(h))
-        for _, sl in ipairs(slots) do for _ in next, NOJIT do end if S[sl] and U.key(S[sl], k) ~= nil then return U.key(S[sl], k) end end
-        return nil
+        local v = L[h]
+        if v == nil then
+            v = false
+            local S, slots = E.data.strings, E.data.languageSlots or { "Global", "Frontend" }
+            local k = string.format("%08x", u32(h))
+            for _, sl in ipairs(slots) do for _ in next, NOJIT do end
+                if S[sl] and U.key(S[sl], k) ~= nil then v = U.key(S[sl], k); break end
+            end
+            L[h] = v
+        end
+        return v or nil
     end
-    if band(o.flags, 2) == 0 then local l = look(o.label_hash or 0); if l ~= nil then return codes(l) end end
+    if band(o.flags, 2) == 0 then local l = look(o.label_hash or 0); if l ~= nil then return codesOf(l) end end
     local raw = o.runtimeText ~= nil and o.runtimeText or (o.text or "")
-    if #raw > 0 and band(o.flags, 2) == 0 then local u = look(0x136E857F); if u ~= nil then return codes(u) end end
-    return codes(raw)
+    if #raw > 0 and band(o.flags, 2) == 0 then local u = look(0x136E857F); if u ~= nil then return codesOf(u) end end
+    return codesOf(raw)
 end
 -- 0x5A17A0
 function Renderer:string(o) for _ in next, NOJIT do end
@@ -1588,12 +1615,16 @@ function Renderer:textPolys(f, t, o, Mx, c) for _ in next, NOJIT do end
 end
 -- 0x585D10(glyph, x, y, colour, ro): [0xA97B44] = 0 (no writer), 0x9C2A3C = 4.0, 0xA5E600 = 1.0
 function Renderer:glyphQuad(f, g, x, y, cols, Mx, tex) for _ in next, NOJIT do end
-    local gw, gh, gu, gv, xo, yo = g[2], g[3], g[4], g[5], g[6], g[7]
-    local W, H = hdSize(tex)                                -- NFSCHDContentSupport hook at 0x585D20
-    local wmin = gw < 4 and 4 or gw
-    local X0, Y0 = f32(xo + x), f32(yo + f.adjust[1] + y)
-    local uv = { f32((gu - 1) / W), f32((gv - 1) / H), f32((gu + gw + 1) / W), f32((gh + 1 + gv) / H) }
-    return self:poly(Mx, X0, Y0, f32(0 + X0 + wmin), f32(gh + Y0), uv, cols, tex)
+    local q = g._q                                          -- the parts that depend only on the glyph (per font texture)
+    if not q or q.tex ~= tex then
+        local gw, gh, gu, gv = g[2], g[3], g[4], g[5]
+        local W, H = hdSize(tex)                            -- NFSCHDContentSupport hook at 0x585D20
+        q = { tex = tex, wmin = gw < 4 and 4 or gw, gh = gh, xo = g[6], yo = g[7],
+            uv = { f32((gu - 1) / W), f32((gv - 1) / H), f32((gu + gw + 1) / W), f32((gh + 1 + gv) / H) } }
+        g._q = q
+    end
+    local X0, Y0 = f32(q.xo + x), f32(q.yo + f.adjust[1] + y)
+    return self:poly(Mx, X0, Y0, f32(0 + X0 + q.wmin), f32(q.gh + Y0), q.uv, cols, tex)
 end
 
 return M

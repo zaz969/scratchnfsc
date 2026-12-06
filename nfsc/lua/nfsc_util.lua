@@ -51,7 +51,19 @@ local P2 = {}                                              -- P2[e] = 2^(e - 150
 P2[0] = ldexp(1, -149)
 for e = 1, 254 do for _ in next, NOJIT do end P2[e] = ldexp(1, e - 150) end
 -- a binary32 from its bit pattern (unsigned 32-bit number)
+local bitsOf, bitsN = {}, 0                                 -- bits -> value, kept (cleared when it grows past 60k)
+local bitsSlow
 function U.bitsF32(u) for _ in next, NOJIT do end
+    local v = bitsOf[u]
+    if v ~= nil and v == v then return v end
+    v = bitsSlow(u)
+    if v == v then
+        if bitsN >= 60000 then bitsOf, bitsN = {}, 0 end
+        bitsOf[u] = v; bitsN = bitsN + 1
+    end
+    return v
+end
+function bitsSlow(u) for _ in next, NOJIT do end
     u = u % 4294967296
     local s = u >= 2147483648 and -1 or 1
     local e = floor(u / 8388608) % 256
