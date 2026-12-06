@@ -50,33 +50,45 @@ do for _ in next, NOJIT do end
     end
 end
 local DIST4 = rev(3, 5)                                    -- distance code 3 = distance 4, no extra bits
+-- flat code / length arrays and the whole match (length symbol + extra bits + distance) as one bit string per length
+local LC, LN = {}, {}
+for v = 0, 287 do for _ in next, NOJIT do end LC[v], LN[v] = LIT[v][1], LIT[v][2] end
+local MB, MN = {}, {}
+for L = 3, 258 do for _ in next, NOJIT do end
+    local e = LEN[L]
+    local v, n = LC[e[1]], LN[e[1]]
+    if e[2] > 0 then v = bor(v, lshift(e[3], n)); n = n + e[2] end
+    MB[L], MN[L] = bor(v, lshift(DIST4, n)), n + 5
+end
 
 -- canvas: 0-based byte table, B G R A per texel (w x h); returns the PNG file as a string
 function M.encode(canvas, w, h) for _ in next, NOJIT do end
-    local out, ob = {}, {}
+    local out, ob, on = {}, {}, 0
     local acc, nb = 0, 0
-    local function bits(v, n) for _ in next, NOJIT do end
-        acc = bor(acc, lshift(v, nb)); nb = nb + n
-        while nb >= 8 do for _ in next, NOJIT do end
-            ob[#ob + 1] = band(acc, 255); acc = rshift(acc, 8); nb = nb - 8
-            if #ob >= 4096 then out[#out + 1] = char(unpack(ob)); ob = {} end
-        end
-    end
-    local function lit(v) for _ in next, NOJIT do end local e = LIT[v]; bits(e[1], e[2]) end
     local a1, a2 = 1, 0                                    -- adler32 of the raw stream
-    bits(1, 1); bits(1, 2)                                 -- one final block, fixed Huffman
+    acc, nb = 3, 3                                         -- one final block (1), fixed Huffman (01 as 2 bits, LSB first: 1,0 -> 0b011)
+    -- (bits(1,1); bits(1,2) = 1 | 1<<1 -> 0b011 in three bits)
+    local e0 = LC[0]
+    local n0 = LN[0]
     for y = 0, h - 1 do for _ in next, NOJIT do end
-        lit(0); a2 = (a2 + a1) % 65521                     -- filter byte 0 (a1 += 0)
+        -- filter byte 0 (a1 += 0)
+        acc = bor(acc, lshift(e0, nb)); nb = nb + n0
+        while nb >= 8 do for _ in next, NOJIT do end on = on + 1; ob[on] = band(acc, 255); acc = rshift(acc, 8); nb = nb - 8 end
+        a2 = (a2 + a1) % 65521
         local x = 0
         local row = y * w * 4
         while x < w do for _ in next, NOJIT do end
             local o = row + x * 4
             local b, g, r, a = canvas[o], canvas[o + 1], canvas[o + 2], canvas[o + 3]
-            lit(r); lit(g); lit(b); lit(a)
-            a1 = (a1 + r) % 65521; a2 = (a2 + a1) % 65521
-            a1 = (a1 + g) % 65521; a2 = (a2 + a1) % 65521
-            a1 = (a1 + b) % 65521; a2 = (a2 + a1) % 65521
-            a1 = (a1 + a) % 65521; a2 = (a2 + a1) % 65521
+            acc = bor(acc, lshift(LC[r], nb)); nb = nb + LN[r]
+            acc = bor(acc, lshift(LC[g], nb)); nb = nb + LN[g]
+            while nb >= 8 do for _ in next, NOJIT do end on = on + 1; ob[on] = band(acc, 255); acc = rshift(acc, 8); nb = nb - 8 end
+            acc = bor(acc, lshift(LC[b], nb)); nb = nb + LN[b]
+            acc = bor(acc, lshift(LC[a], nb)); nb = nb + LN[a]
+            while nb >= 8 do for _ in next, NOJIT do end on = on + 1; ob[on] = band(acc, 255); acc = rshift(acc, 8); nb = nb - 8 end
+            -- adler32 of r g b a (the sums stay far below 2^53, so one reduction each)
+            a2 = (a2 + 4 * a1 + 4 * r + 3 * g + 2 * b + a) % 65521
+            a1 = (a1 + r + g + b + a) % 65521
             x = x + 1
             -- the following texels equal to this one: matches of distance 4
             local n = 0
@@ -94,20 +106,19 @@ function M.encode(canvas, w, h) for _ in next, NOJIT do end
                 while left > 0 do for _ in next, NOJIT do end
                     local L = left > 258 and 258 or left
                     if left - L > 0 and left - L < 3 then L = left - 3 end   -- (no match shorter than 3 left over)
-                    local e = LEN[L]
-                    lit(e[1])
-                    if e[2] > 0 then bits(e[3], e[2]) end
-                    bits(DIST4, 5)
+                    acc = bor(acc, lshift(MB[L], nb)); nb = nb + MN[L]
+                    while nb >= 8 do for _ in next, NOJIT do end on = on + 1; ob[on] = band(acc, 255); acc = rshift(acc, 8); nb = nb - 8 end
                     left = left - L
                 end
                 x = x + n
             end
         end
+        if on >= 4096 then out[#out + 1] = char(unpack(ob, 1, on)); on = 0 end
         if y % 8 == 0 then yield() end
     end
-    lit(256)                                               -- end of block
-    if nb > 0 then ob[#ob + 1] = band(acc, 255) end
-    out[#out + 1] = char(unpack(ob))
+    acc = bor(acc, lshift(LC[256], nb)); nb = nb + LN[256]  -- end of block
+    while nb > 0 do for _ in next, NOJIT do end on = on + 1; ob[on] = band(acc, 255); acc = rshift(acc, 8); nb = nb - 8 end
+    out[#out + 1] = char(unpack(ob, 1, on))
     local adler = (a2 * 65536 + a1) % 4294967296
     local z = "\120\1" .. concat(out) .. be32(adler)       -- zlib: deflate, 32 K window, no dictionary (78 01)
     yield()

@@ -791,7 +791,11 @@ local function lowerKey(ride) for _ in next, NOJIT do end
     t[#t + 1] = tostring(band(ride.mirror, lshift(1, ride.b7f9) - 1))
     return table.concat(t, ",")
 end
-local function zeros(n) for _ in next, NOJIT do end local t = {}; for i = 0, n - 1 do for _ in next, NOJIT do end t[i] = 0 end; return t end
+local function zeros(n, t) for _ in next, NOJIT do end                                  -- t: a table kept from before (no growth / rehash)
+    t = t or {}
+    for i = 0, n - 1 do for _ in next, NOJIT do end t[i] = 0 end
+    return t
+end
 -- 0x7D1320 + 0x7DBA00 loop (call inside a coroutine). Returns canvas (0-based bytes B G R A, w*h*4) or nil, and a note.
 function Compositor:run(ride, w, h) for _ in next, NOJIT do end
     K = self.lib.consts
@@ -799,9 +803,11 @@ function Compositor:run(ride, w, h) for _ in next, NOJIT do end
     local n = has(ride.slot5f) and 1 or #ride.layers
     if n == 0 then return nil, "no layers: not composited (state 0)" end
     local ws = self:workspace(w, h)
-    local canvas = zeros(w * h * 4)                         -- state 2 / 3 fill: [0xB74D18] = 0
+    local canvas = self.cbuf                                -- the canvas table is kept: the editor's LOWER copy fills it whole
+    if not (canvas and self.cbufN == w * h * 4) then canvas, self.cbuf, self.cbufN = {}, nil, w * h * 4; self.cbuf = canvas end
     yield()
     if not has(ride.b7fa) or ride.b7fa == 0 then
+        zeros(w * h * 4, canvas)                            -- state 2 / 3 fill: [0xB74D18] = 0
         local R = Raster.new(canvas, w, h, ws)
         for k = 0, n - 1 do for _ in next, NOJIT do end
             local note = self:drawLayer(R, ride, k)

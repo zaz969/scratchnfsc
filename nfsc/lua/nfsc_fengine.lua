@@ -1296,21 +1296,37 @@ function Renderer:cbv(o) for _ in next, NOJIT do end
 end
 -- 0x584700 + 0x5739A0 + 0x71C770: one FE poly in 640x480 space and its clip-space vertices
 local SG = { { 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 } }
+local F320, F240 = f32(1 / 320), f32(1 / 240)               -- (constants: were recomputed per vertex)
+-- the vertex colour of a packed colour (0x71C770: ARGB with R = c2/2, G = c1/2, B = c0/2), memoised per value
+local VCOL = setmetatable({}, { __index = function(t, c) for _ in next, NOJIT do end
+    local v = u32(bor(lshift(rshift(c, 24), 24), lshift(band(c, 0xFF), 16), lshift(band(rshift(c, 8), 0xFF), 8), band(rshift(c, 16), 0xFF)))
+    t[c] = v
+    return v
+end })
 function Renderer:poly(Mx, x0, y0, x1, y1, uv, cols, tx, z) for _ in next, NOJIT do end
     z = z or 1
-    local P = { xform(Mx, { x0, y0, z }), xform(Mx, { x1, y0, z }), xform(Mx, { x1, y1, z }), xform(Mx, { x0, y1, z }) }
-    local UV = { { uv[1], uv[2] }, { uv[3], uv[2] }, { uv[3], uv[4] }, { uv[1], uv[4] } }
     -- 0x71C770: half-texel inset (mode != 0x61): TL +,+  TR -,+  BR -,-  BL +,-
-    local hw, hh = hdSize(tx)                               -- NFSCHDContentSupport hook at 0x71CA06
-    local hu, hv = f32(0.5 / hw), f32(0.5 / hh)
+    local hu, hv = tx._hu, tx._hv                           -- NFSCHDContentSupport hook at 0x71CA06 (hdSize), kept per texture
+    if not hu then
+        local hw, hh = hdSize(tx)
+        hu, hv = f32(0.5 / hw), f32(0.5 / hh)
+        tx._hu, tx._hv = hu, hv
+    end
+    local m1, m2, m3, m5, m6, m7, m9, m10, m11, m13, m14, m15 = Mx[1], Mx[2], Mx[3], Mx[5], Mx[6], Mx[7], Mx[9], Mx[10], Mx[11], Mx[13], Mx[14], Mx[15]
+    local ua, va, ub, vb = uv[1], uv[2], uv[3], uv[4]
     local verts = {}
+    -- corners: (x0,y0) (x1,y0) (x1,y1) (x0,y1), the inset signs SG
     for i = 1, 4 do for _ in next, NOJIT do end
-        local p, c = P[i], cols[i]
-        verts[i] = { x = p[1], y = p[2],
-            cx = f32(p[1] * f32(1 / 320) - 1), cy = f32(-(p[2] * f32(1 / 240) - 1)), cz = 1,
-            u = f32(UV[i][1] + SG[i][1] * hu), v = f32(UV[i][2] + SG[i][2] * hv),
-            -- 0x71C770 vertex colour: ARGB with R = c2/2, G = c1/2, B = c0/2 (FEShader then doubles RGB)
-            color = u32(bor(lshift(rshift(c, 24), 24), lshift(band(c, 0xFF), 16), lshift(band(rshift(c, 8), 0xFF), 8), band(rshift(c, 16), 0xFF))) }
+        local x, y, u, v, sx, sy
+        if i == 1 then x, y, u, v, sx, sy = x0, y0, ua, va, 1, 1
+        elseif i == 2 then x, y, u, v, sx, sy = x1, y0, ub, va, -1, 1
+        elseif i == 3 then x, y, u, v, sx, sy = x1, y1, ub, vb, -1, -1
+        else x, y, u, v, sx, sy = x0, y1, ua, vb, 1, -1 end
+        local px = f32(m1 * x + m5 * y + m9 * z + m13)
+        local py = f32(m6 * y + m2 * x + m10 * z + m14)
+        verts[i] = { x = px, y = py,
+            cx = f32(px * F320 - 1), cy = f32(-(py * F240 - 1)), cz = 1,
+            u = f32(u + sx * hu), v = f32(v + sy * hv), color = VCOL[cols[i]] }
     end
     return { tex = tx.hash, state = tx.state, verts = verts }
 end

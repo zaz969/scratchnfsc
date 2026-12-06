@@ -548,7 +548,21 @@ Body.mmul, Body.invRigid = mmulRaw, invRigid
 
 -- the triangles of one model draw, as Starfall mesh vertices in the frame R (a D3D matrix taking model space to the
 -- holder's frame, W metres; nil = identity), on the piece's place. Appends to list; yields as it goes.
+-- decode tables (built once, inside the first build's coroutine): int16 position * POS_K, u16 / 65535, int8 / 127
+local POS16, UV16, NRM8
+local function decodeTables() for _ in next, NOJIT do end
+    POS16, UV16, NRM8 = {}, {}, {}
+    for v = 0, 255 do for _ in next, NOJIT do end NRM8[v] = (v >= 128 and v - 256 or v) / 127 end
+    local P, T = {}, {}
+    for v = 0, 65535 do for _ in next, NOJIT do end
+        P[v] = (v >= 32768 and v - 65536 or v) * POS_K
+        T[v] = v / 65535
+        if v % 16384 == 16383 then coroutine.yield() end
+    end
+    POS16, UV16 = P, T
+end
 local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
+    if not UV16 then decodeTables() end
     local U_ = self.units
     local src = d.src or self                              -- a part's draw reads its own file
     local base = src.base + d.at
@@ -563,15 +577,8 @@ local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
     local pp = MD and (src.base + d.prov + 1)
     for i = 1, d.nv do for _ in next, NOJIT do end
         local x0, x1, y0, y1, z0, z1, nx, ny, nz, a0, a1, b0, b1 = byte(s, p, p + 12)
-        local x, y, z = x0 + x1 * 256, y0 + y1 * 256, z0 + z1 * 256
-        if x >= 32768 then x = x - 65536 end
-        if y >= 32768 then y = y - 65536 end
-        if z >= 32768 then z = z - 65536 end
-        if nx >= 128 then nx = nx - 256 end
-        if ny >= 128 then ny = ny - 256 end
-        if nz >= 128 then nz = nz - 256 end
-        x, y, z = x * POS_K, y * POS_K, z * POS_K
-        nx, ny, nz = nx / 127, ny / 127, nz / 127
+        local x, y, z = POS16[x0 + x1 * 256], POS16[y0 + y1 * 256], POS16[z0 + z1 * 256]
+        local nx, ny, nz = NRM8[nx], NRM8[ny], NRM8[nz]
         local du, dv = 0, 0
         if MD then
             -- the vertex's sources (3 x u32 group vertex, 2 x u16 weights / 65535) and their offsets, weighted
@@ -601,7 +608,7 @@ local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
         end
         local wx, wy, wz = x * r1 + y * r5 + z * r9 + t1, x * r2 + y * r6 + z * r10 + t2, x * r3 + y * r7 + z * r11 + t3
         local mx, my, mz = nx * r1 + ny * r5 + nz * r9, nx * r2 + ny * r6 + nz * r10, nx * r3 + ny * r7 + nz * r11
-        local u, v = (a0 + a1 * 256) / 65535 + du, (b0 + b1 * 256) / 65535 + dv
+        local u, v = UV16[a0 + a1 * 256] + du, UV16[b0 + b1 * 256] + dv
         if du ~= 0 or dv ~= 0 then u, v = clamp01(u), clamp01(v) end
         verts[i] = { pos = Vector(wx * U_, wy * U_, wz * U_), normal = Vector(mx, my, mz), u = u0 + u * us, v = v0 + v * vs }
         p = p + 13
