@@ -294,13 +294,13 @@ local function startVinyl(self, L) for _ in next, NOJIT do end
     self.vjob = job
 end
 -- a slice of the compositor job (cl think, every frame while there is one): load = the chip's CPU share
-local VJOB_SLICE, VJOB_LOAD = 0.004, 0.7
+local VJOB_SLICE = 0.004
 function M:tick(load) for _ in next, NOJIT do end
     local co = self.vjob
     if not co then return end
-    if (load or 0) > VJOB_LOAD then return end
+    local slice = U.slice(VJOB_SLICE)
     local from = timer.systime()
-    while timer.systime() - from < VJOB_SLICE do for _ in next, NOJIT do end
+    while timer.systime() - from < slice do for _ in next, NOJIT do end
         coroutine.resume(co)                               -- (Starfall's resume is unprotected: an error goes up)
         if coroutine.status(co) == "dead" then
             self.vjob = nil
@@ -308,9 +308,13 @@ function M:tick(load) for _ in next, NOJIT do end
             if not res or res.co ~= co then return end
             -- the composite in place: ride +0x48's texture and the tables with / without layers
             if res.png then self.body:imageTexture(res.dest, res.png, SKIN, SKIN) else self.body:imageTexture(res.dest, nil) end
+            local prev = self.vinylState
             self.vinylState = { on = res.on, list = res.list }
-            self.vinylVer = (self.vinylVer or 0) + 1
             self.pending = true
+            -- layers still on, only the picture changed: the body's pieces take the new texture, no rebuild
+            if not (prev and prev.on and res.on and prev.list == res.list and self.body:recolour()) then
+                self.vinylVer = (self.vinylVer or 0) + 1
+            end
             return
         end
     end

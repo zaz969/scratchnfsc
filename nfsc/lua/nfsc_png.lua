@@ -87,13 +87,10 @@ function M.encode(canvas, w, h) for _ in next, NOJIT do end
             end
             if n > 0 then
                 local left = n * 4
-                -- adler32 over the repeated bytes (n x r g b a)
-                for _ = 1, n do for _ in next, NOJIT do end
-                    a1 = (a1 + r) % 65521; a2 = (a2 + a1) % 65521
-                    a1 = (a1 + g) % 65521; a2 = (a2 + a1) % 65521
-                    a1 = (a1 + b) % 65521; a2 = (a2 + a1) % 65521
-                    a1 = (a1 + a) % 65521; a2 = (a2 + a1) % 65521
-                end
+                -- adler32 over the repeated bytes (n x r g b a), closed form
+                local S = r + g + b + a
+                a2 = (a2 + 4 * n * a1 + 2 * S * n * (n - 1) + n * (4 * r + 3 * g + 2 * b + a)) % 65521
+                a1 = (a1 + n * S) % 65521
                 while left > 0 do for _ in next, NOJIT do end
                     local L = left > 258 and 258 or left
                     if left - L > 0 and left - L < 3 then L = left - 3 end   -- (no match shorter than 3 left over)

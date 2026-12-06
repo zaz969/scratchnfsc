@@ -30,7 +30,6 @@ local MAX_PAGES = 10               -- atlas pages = render targets (20 per owner
 local MAX_VERTS = 65535 - 65535 % 3
 local HOLO_MODEL = "models/hunter/blocks/cube025x025x025.mdl"
 local SLICE = 0.002               -- seconds of building a frame at most (playbook 5.2)
-local ROOM = 0.8                  -- none once the owner's chips use this share of the CPU limit
 local POS_K = 1 / 4096            -- export_chip.py: int16 positions at 1/4096 m
 
 -- Starfall's material flags (playbook 5.3)
@@ -39,7 +38,6 @@ local F_ADDITIVE, F_ALPHATEST, F_NOCULL, F_TRANSLUCENT = 128, 256, 8192, 2097152
 local Body = {}
 Body.__index = Body
 
-local function cpuLoad() for _ in next, NOJIT do end return cpuTotalAverage() / cpuMax() end
 
 -- ------------------------------------------------------------------ the file
 -- dat: the whole <car>.dat as a string. opts: {units = Source units per metre, name = a short tag for temp files}
@@ -115,7 +113,7 @@ function Body:imageTexture(hash, png, w, h) for _ in next, NOJIT do end
     local S = self.head.sheets
     self.images = (self.images or 0) + 1
     S[#S + 1] = { png = png, w = w, h = h, name = string.format("nfsc_%s_img%d_%d.png", self.tag, self.images, floor(timer.systime() * 1000) % 100000000) }
-    T[hash] = { sheet = #S - 1, x = 0, y = 0, w = w, h = h, state = own and own.state or nil, direct = false }
+    T[hash] = { sheet = #S - 1, x = 0, y = 0, w = w, h = h, state = own and own.state or nil, direct = false, kid = "img" }
 end
 -- the texture `hash` drawn from a source's texture `key` instead (the rim's DUMMY_WHEEL composite, 0x7C3E20 writing
 -- level 0 of the dest): keeps the dest's own render state; src = nil puts the body's own texture back
@@ -174,8 +172,8 @@ local function constantsOf(self, md, d, swaps) for _ in next, NOJIT do end
     if sw then
         local k = string.lower(string.gsub(sw, "CRI%+0x", ""))
         local v = U.key(B.cri_materials, k)
-        if v == "ride+0x280" then return B.ride_paint.constants
-        elseif v == "ride+0x380" then return B.ride_paint1 and B.ride_paint1.constants
+        if v == "ride+0x280" then return B.ride_paint.constants, v
+        elseif v == "ride+0x380" then return B.ride_paint1 and B.ride_paint1.constants, v
         elseif v then local m = U.key(B.materials, v); if m then return m.constants end end
         -- CRI field 0: the swap is skipped
     end
@@ -201,10 +199,9 @@ end
 -- ------------------------------------------------------------------ pieces (the atlas, playbook 5.5)
 -- A piece = one texture painted with one colour rule. Placed once and kept in place, so a new piece repaints little
 -- and the meshes made before keep their uvs.
-local function pieceSpec(self, texHash, c, effect) for _ in next, NOJIT do end
-    local t, h = texOf(self, texHash)
+-- the colour fields of a piece from its material constants (c = nil: white)
+local function colourFields(c, effect) for _ in next, NOJIT do end
     local col, op = { 1, 1, 1 }, 1
-    local car = effect == "CarShader" or effect == "CARNORMALMAP"
     local r1 = { 1, 1, 1 }
     if c then
         for i = 1, 3 do for _ in next, NOJIT do end col[i] = clamp01(c.cvDiffuseMin[i] + c.cvDiffuseRange[i]) end
@@ -213,17 +210,30 @@ local function pieceSpec(self, texHash, c, effect) for _ in next, NOJIT do end
         for i = 1, 3 do for _ in next, NOJIT do end r1[i] = s * (col[i] - W) + W end
     end
     local k = effect == "CARNORMALMAP" and 0.5 or 1
-    local kind, ref = kindOf(t and t.state)
     local function q(x) for _ in next, NOJIT do end return floor(clamp01(x) * 255 + 0.5) end
+    return { q(k * col[1]), q(k * col[2]), q(k * col[3]) }, { q(r1[1]), q(r1[2]), q(r1[3]) },
+        { q(col[1]), q(col[2]), q(col[3]) }, q(op)
+end
+-- dyn: the paint source ("ride+0x280" / "ride+0x380") whose colours the G menu changes: its pieces are identified without
+-- the colour values and repainted in place (Body:recolour), so a paint change does not rebuild any geometry
+local function pieceSpec(self, texHash, c, effect, dyn) for _ in next, NOJIT do end
+    local t, h = texOf(self, texHash)
+    local car = effect == "CarShader" or effect == "CARNORMALMAP"
+    local kind, ref = kindOf(t and t.state)
     -- a texture larger than a page draws through its own material (the car shaders' lerp with t.a = 1 is r1 t.rgb: the
     -- material's colour), unless it has alpha for the lerp to show the paint through (a generic vinyl skin): then it goes
     -- on a page of its own, scaled to the page (CHIP DEVIATION: Starfall's render targets are 1024 x 1024)
     local direct = t and t.direct and not (car and t.format ~= "DXT1")
-    local spec = { tex = h, t = t, car = car, kind = kind, ref = ref, direct = direct,
-        fill = { q(k * col[1]), q(k * col[2]), q(k * col[3]) }, mul = { q(r1[1]), q(r1[2]), q(r1[3]) },
-        col = { q(col[1]), q(col[2]), q(col[3]) }, a = q(op) }
-    spec.key = table.concat({ h, t and (t.sheet .. "/" .. t.x .. "/" .. t.y) or "-", car and "c" or "m", kind, spec.fill[1], spec.fill[2], spec.fill[3], spec.mul[1], spec.mul[2],
-        spec.mul[3], spec.col[1], spec.col[2], spec.col[3], spec.a }, ",")
+    local fill, mul, colq, a = colourFields(c, effect)
+    local spec = { tex = h, t = t, car = car, kind = kind, ref = ref, direct = direct, dyn = dyn, effect = effect,
+        fill = fill, mul = mul, col = colq, a = a }
+    local tk = t and ((dyn and t.kid) or (t.sheet .. "/" .. t.x .. "/" .. t.y)) or "-"
+    if dyn then
+        spec.key = table.concat({ h, tk, car and "c" or "m", kind, dyn }, ",")
+    else
+        spec.key = table.concat({ h, tk, car and "c" or "m", kind, fill[1], fill[2], fill[3], mul[1], mul[2],
+            mul[3], colq[1], colq[2], colq[3], a }, ",")
+    end
     return spec
 end
 
@@ -284,14 +294,57 @@ local function place(self, sp) for _ in next, NOJIT do end
     error("the car's pieces need more than " .. MAX_PAGES .. " atlas pages")
 end
 
-function Body:piece(texHash, c, effect) for _ in next, NOJIT do end
-    local sp = pieceSpec(self, texHash, c, effect)
+function Body:piece(texHash, c, effect, dyn) for _ in next, NOJIT do end
+    local sp = pieceSpec(self, texHash, c, effect, dyn)
     local had = self.pieces[sp.key]
-    if had then return had end
+    if had then
+        if dyn then self:setPieceColours(had, sp) end
+        return had
+    end
     if not sp.t then return nil end                        -- no texture at all (no default either): not drawn
-    if not sp.direct then place(self, sp); self.dirty = true end
+    if not sp.direct then place(self, sp); self.dirty = true; self.allDirty = true end
     self.pieces[sp.key] = sp
     return sp
+end
+
+-- a dynamic piece takes new colours (and texture) in place: its page is repainted, its place and uvs stay
+local function setDirtyPage(self, sp) for _ in next, NOJIT do end
+    if not self.allDirty and sp.page then self.dirtyPages = self.dirtyPages or {}; self.dirtyPages[sp.page] = true end
+    self.dirty = true
+end
+function Body:setPieceColours(sp, new) for _ in next, NOJIT do end
+    local same = sp.a == new.a and sp.t == new.t
+    for i = 1, 3 do for _ in next, NOJIT do end same = same and sp.fill[i] == new.fill[i] and sp.mul[i] == new.mul[i] and sp.col[i] == new.col[i] end
+    if same then return true end
+    if sp.direct ~= new.direct or (sp.direct and sp.t ~= new.t) then return false end    -- a material of its own holds the texture
+    sp.fill, sp.mul, sp.col, sp.a, sp.t = new.fill, new.mul, new.col, new.a, new.t
+    if sp.direct then
+        local m = self.mats["direct:" .. sp.key]
+        if m then
+            local c = sp.car and sp.mul or sp.col
+            m:setVector("$color2", Vector(c[1] / 255, c[2] / 255, c[3] / 255))
+            if sp.kind ~= "solid" then m:setFloat("$alpha", sp.a / 255) end
+            m:recompute()
+        end
+    else
+        setDirtyPage(self, sp)
+    end
+    return true
+end
+-- the paint (or a texture of a dynamic piece) changed: every dynamic piece takes its source's colours as they are now.
+-- false when something needs a rebuild instead (the caller then invalidates)
+function Body:recolour() for _ in next, NOJIT do end
+    local B = self.body
+    local ok = true
+    for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
+        if sp.dyn then
+            local c = sp.dyn == "ride+0x280" and B.ride_paint and B.ride_paint.constants
+                or sp.dyn == "ride+0x380" and B.ride_paint1 and B.ride_paint1.constants or nil
+            local new = pieceSpec(self, sp.tex, c, sp.effect, sp.dyn)
+            if new.key ~= sp.key or not self:setPieceColours(sp, new) then ok = false end
+        elseif texOf(self, sp.tex) ~= sp.t then ok = false end
+    end
+    return ok
 end
 
 -- ------------------------------------------------------------------ sheets: the PNGs as image materials
@@ -379,14 +432,18 @@ function Body:offscreen() for _ in next, NOJIT do end
         self.warmed = true
         return
     end
+    local only = not self.allDirty and self.dirtyPages or nil
     for p = 1, self.pages do for _ in next, NOJIT do end
-        render.selectRenderTarget(self:target(buf, p))
-        render.clearRGBA(0, 0, 0, 0, true)
-        for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
-            if sp.page == p then self:paintPiece(sp) end
+        if not only or only[p] or not self.rt[buf][p] then
+            render.selectRenderTarget(self:target(buf, p))
+            render.clearRGBA(0, 0, 0, 0, true)
+            for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
+                if sp.page == p then self:paintPiece(sp) end
+            end
+            render.overrideBlend(false)
         end
-        render.overrideBlend(false)
     end
+    self.dirtyPages, self.allDirty = nil, false
     render.selectRenderTarget()
     self.rtLive = buf
     for key, m in pairs(self.mats) do for _ in next, NOJIT do end
@@ -518,23 +575,28 @@ local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
         local du, dv = 0, 0
         if MD then
             -- the vertex's sources (3 x u32 group vertex, 2 x u16 weights / 65535) and their offsets, weighted
-            local i0 = U.u32le(s, pp - 1)
-            local i1, i2 = U.u32le(s, pp + 3), U.u32le(s, pp + 7)
-            local w1, w2 = U.u16(s, pp + 11) / 65535, U.u16(s, pp + 13) / 65535
+            local b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16 = byte(s, pp, pp + 15)
+            local i0 = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+            local i1, i2 = b5 + b6 * 256 + b7 * 65536 + b8 * 16777216, b9 + b10 * 256 + b11 * 65536 + b12 * 16777216
+            local w1, w2 = (b13 + b14 * 256) / 65535, (b15 + b16 * 256) / 65535
             pp = pp + 16
-            local acc, hit = { 0, 0, 0, 0, 0, 0, 0, 0 }, false
+            local c1, c2, c3, c4, c5, c6, c7, c8, hit = 0, 0, 0, 0, 0, 0, 0, 0, false
             for q = 1, 3 do for _ in next, NOJIT do end
                 local vi, w = i0, 1 - w1 - w2
                 if q == 2 then vi, w = i1, w1 elseif q == 3 then vi, w = i2, w2 end
                 local dd = w ~= 0 and MD[vi]
-                if dd then hit = true; for c = 1, 8 do for _ in next, NOJIT do end acc[c] = acc[c] + w * dd[c] end end
+                if dd then
+                    hit = true
+                    c1, c2, c3, c4 = c1 + w * dd[1], c2 + w * dd[2], c3 + w * dd[3], c4 + w * dd[4]
+                    c5, c6, c7, c8 = c5 + w * dd[5], c6 + w * dd[6], c7 + w * dd[7], c8 + w * dd[8]
+                end
             end
             if hit then
-                x, y, z = x + acc[1], y + acc[2], z + acc[3]
-                nx, ny, nz = nx + acc[4], ny + acc[5], nz + acc[6]
+                x, y, z = x + c1, y + c2, z + c3
+                nx, ny, nz = nx + c4, ny + c5, nz + c6
                 local l = sqrt(nx * nx + ny * ny + nz * nz)
                 if l > 0 then nx, ny, nz = nx / l, ny / l, nz / l end
-                du, dv = acc[7], acc[8]
+                du, dv = c7, c8
             end
         end
         local wx, wy, wz = x * r1 + y * r5 + z * r9 + t1, x * r2 + y * r6 + z * r10 + t2, x * r3 + y * r7 + z * r11 + t3
@@ -560,7 +622,8 @@ local function makeMeshes(self, list, out) for _ in next, NOJIT do end
         local part = {}
         for i = from, min(#list, from + MAX_VERTS - 1) do for _ in next, NOJIT do end part[#part + 1] = list[i] end
         if #part >= 3 then
-            local m = mesh.createFromTable(part, true)
+            while not U.mayBig("mesh", #part) do for _ in next, NOJIT do end coroutine.yield() end
+            local m = U.big("mesh", #part, mesh.createFromTable, part, true)
             self.meshes[#self.meshes + 1] = m
             self.meshRef[m] = 1
             out[#out + 1] = m
@@ -572,12 +635,30 @@ end
 -- ------------------------------------------------------------------ building a draw list's set
 -- The draw list's signature: what is drawn (slot, model, the moving entries' identity). Lights are not part of it:
 -- a light-driven draw is built in both states and switched by visibility.
-local function signature(list) for _ in next, NOJIT do end
-    local t = {}
+local function signature(self, list) for _ in next, NOJIT do end
+    -- the draw list is rebuilt every tick but rarely changes: compare field by field with the last one (no strings)
+    local c = self.sigC
+    if not c then c = { n = 0, str = "" }; self.sigC = c end
+    local same, n = true, 0
     for _, e in ipairs(list) do for _ in next, NOJIT do end
-        if e.model ~= "DEBUG_LOD_CUBE" then t[#t + 1] = e.slot .. ":" .. e.model .. ":" .. (e.wheel or "") .. ":" .. (e.dual or "") .. ":" .. (e.tip or "") end
+        if e.model ~= "DEBUG_LOD_CUBE" then
+            n = n + 1
+            local r = c[n]
+            if not r then r = {}; c[n] = r; same = false end
+            local w, d, t = e.wheel or "", e.dual or "", e.tip or ""
+            if r[1] ~= e.slot or r[2] ~= e.model or r[3] ~= w or r[4] ~= d or r[5] ~= t then
+                same = false
+                r[1], r[2], r[3], r[4], r[5] = e.slot, e.model, w, d, t
+            end
+        end
     end
-    return table.concat(t, "|")
+    if same and n == c.n then return c.str end
+    local t = {}
+    for i = 1, n do for _ in next, NOJIT do end local r = c[i]; t[i] = r[1] .. ":" .. r[2] .. ":" .. r[3] .. ":" .. r[4] .. ":" .. r[5] end
+    for i = n + 1, c.n do for _ in next, NOJIT do end c[i] = nil end
+    c.n = n
+    c.str = table.concat(t, "|")
+    return c.str
 end
 local function movingKey(e) for _ in next, NOJIT do end return e.slot .. ":" .. e.wheel .. ":" .. (e.dual or 0) end
 
@@ -595,15 +676,15 @@ local function drawPieces(self, e, md, d) for _ in next, NOJIT do end
     local partTable = e.table or (part and part.table and part.table[1]) or nil
     local tex0 = d.tex and d.tex[1]
     if not tex0 then return {} end
-    local c = constantsOf(self, md, d, e.swaps)
+    local c, dyn = constantsOf(self, md, d, e.swaps)
     local bit_ = lightBit(self, partTable, tex0)
     if not bit_ then
-        local sp = self:piece(tableTexture(self, partTable, tex0, 0), c, d.effect)
+        local sp = self:piece(tableTexture(self, partTable, tex0, 0), c, d.effect, dyn)
         return sp and { { sp = sp } } or {}
     end
     local out = {}
     for state = 0, 1 do for _ in next, NOJIT do end
-        local sp = self:piece(tableTexture(self, partTable, tex0, state == 1 and bit_ or 0), c, d.effect)
+        local sp = self:piece(tableTexture(self, partTable, tex0, state == 1 and bit_ or 0), c, d.effect, dyn)
         if sp then out[#out + 1] = { sp = sp, light = { bit = bit_, state = state } } end
     end
     return out
@@ -624,7 +705,11 @@ local function pieceId(sp) for _ in next, NOJIT do end
 end
 function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
     local set = { groups = {}, moving = {}, holos = {} }
-    for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end self:sheet(i); coroutine.yield() end   -- temp files written here, not in a render hook
+    for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end
+        local sh = self.head.sheets[i + 1]
+        while not self.sheets[i] and not U.mayBig("image", sh.size or 100000) do for _ in next, NOJIT do end coroutine.yield() end
+        U.big("image", sh.size or 100000, self.sheet, self, i); coroutine.yield()
+    end   -- temp files written here, not in a render hook
     local Mi = invRigid(Md)
     local managed = {}
     for _, p in ipairs(self.body.parts or {}) do for _ in next, NOJIT do end if p.managed then managed[p.slot] = true end end
@@ -735,7 +820,18 @@ local freeSet                                              -- (below: a set's me
 -- pivot: the hologram standing at Md (the caller moves it); lights: pkt.lightsOn.
 function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
     if self.dead then return false end
-    local sig = signature(list) .. "#" .. (self.geomVer or 0)    -- geomVer: the parts' shapes (Autosculpt) changed
+    if self.dirty and self.painted then                    -- a repaint with a new image (recolour): its sheet is made here
+        for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end
+            if not self.sheets[i] then
+                local sh = self.head.sheets[i + 1]
+                if U.mayBig("image", sh.size or 100000) then U.big("image", sh.size or 100000, self.sheet, self, i) end
+                break
+            end
+        end
+    end
+    local sg = signature(self, list)
+    if sg ~= self.sigS or self.geomVer ~= self.sigG then self.sigS, self.sigG = sg, self.geomVer; self.sigFull = sg .. "#" .. (self.geomVer or 0) end
+    local sig = self.sigFull    -- geomVer: the parts' shapes (Autosculpt) changed
     local set = self.sets[sig]
     if not set and not self.thread then
         local L, M = list, Md
@@ -745,7 +841,8 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
     end
     if self.thread then
         local from = timer.systime()
-        while self.thread and timer.systime() - from < SLICE and cpuLoad() < ROOM do for _ in next, NOJIT do end
+        local slice = U.slice(SLICE)
+        while self.thread and slice > 0 and timer.systime() - from < slice do for _ in next, NOJIT do end
             local ok, res = pcall(coroutine.resume, self.thread)
             if not ok then self.dead = true; self.thread = nil; error("the car's body failed: " .. tostring(res)) end
             -- (Starfall's resume is unprotected and returns only what's yielded: the set is stored by the coroutine)
@@ -859,7 +956,7 @@ function Body:invalidate() for _ in next, NOJIT do end
     self.sets = {}
     if self.current then self.retired = self.current end
     if self.pages >= MAX_PAGES - 1 then
-        self.pieces, self.pageShelf, self.pages, self.painted, self.dirty = {}, {}, 0, false, true
+        self.pieces, self.pageShelf, self.pages, self.painted, self.dirty, self.allDirty = {}, {}, 0, false, true, true
     end
 end
 

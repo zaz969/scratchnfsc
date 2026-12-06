@@ -330,7 +330,7 @@ function M:frame(dt, load) for _ in next, NOJIT do end
         self.camPrev, self.camCur, self.camStep = self.camCur, self:camLocal(), step
     end
     local now = timer.realtime()
-    if self.showRec and now - self.showAt >= PREVIEW_REST and load < PREVIEW_LOAD then
+    if self.showRec and now - self.showAt >= PREVIEW_REST and U.left() > 0 then
         local rec, edit = self.showRec, self.showEdit
         self.showRec = nil
         if self.ctx.show then self.ctx.show(rec, edit) end
@@ -518,7 +518,7 @@ function M.decodeLook(s) for _ in next, NOJIT do end
 end
 -- the look onto the body (body.json of the chip body): returns colours changed, ride height changed
 function M.applyLook(body, L, custom) for _ in next, NOJIT do end
-    local changed = false
+    local changed, recoloured = false, false
     local T = body.options and body.options.tint
     if T and L.tint >= 0 then
         for _, o in ipairs(T.parts) do for _ in next, NOJIT do end
@@ -535,16 +535,17 @@ function M.applyLook(body, L, custom) for _ in next, NOJIT do end
             local r = custom.paintRecord(body, L.group, L.swatch, t3, t4)
             if r then
                 body._paintKey = k
+                if body.cri_materials["400"] ~= "ride+0x280" or not body.ride_paint then changed = true end   -- (another source: a rebuild)
                 body.ride_paint = body.ride_paint or {}
                 body.ride_paint.constants = custom.constants(r, body.lightmat_k)
                 body.cri_materials["400"] = "ride+0x280"
-                changed = true
+                recoloured = true
             end
         end
     end
     local rideChanged = (body.ride480 or 0) ~= L.h468
     body.ride480 = L.h468
-    return changed, rideChanged
+    return changed, rideChanged, recoloured
 end
 -- the pairs differ from the ones the car was built with
 function M.samePairs(a, b) for _ in next, NOJIT do end

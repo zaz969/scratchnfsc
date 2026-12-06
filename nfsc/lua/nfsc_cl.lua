@@ -362,8 +362,10 @@ end
 -- (not for a preview) the performance pairs: the car data from 0x6CD770's attributes (NFSC.applyPerformance on the stock
 -- data), the proxy / render state / draw info made anew and the controller's sim restarted from its last snapshot.
 local function applyLook(L, preview) for _ in next, NOJIT do end
-    local changed, rideChanged = Menu.applyLook(state.body.body, L, CUST)
-    if changed then state.body:invalidate(); state.bodyWork = true end
+    local changed, rideChanged, recoloured = Menu.applyLook(state.body.body, L, CUST)
+    if recoloured and not changed and not state.body:recolour() then changed = true end   -- paint only: repaint, no rebuild
+    if changed then state.body:invalidate(); state.bodyWork = true
+    elseif recoloured then state.bodyWork = true end
     if rideChanged then state.info = drawInfo(); state.bodyWork = true end
     if L.slots and state.parts then state.parts:set(L) end               -- parts, rims, decals, Autosculpt (as their files arrive)
     if preview or Menu.samePairs(L.pairs, state.pairs) then return end
@@ -502,12 +504,12 @@ local function closeMenu() for _ in next, NOJIT do end
     end
 end
 -- the jobs: one a frame while the CPU allows, at least one every JOB_WAIT s
-local JOB_LOAD, JOB_WAIT = 0.75, 0.5
+local JOB_WAIT = 0.5
 local function runJobs(load) for _ in next, NOJIT do end
     local q = state.jobs
     if #q == 0 then return end
     local now = timer.realtime()
-    if load > JOB_LOAD and now - (state.jobAt or 0) < JOB_WAIT then return end
+    if U.left() <= 0 and now - (state.jobAt or 0) < JOB_WAIT then return end
     state.jobAt = now
     table.remove(q, 1)()
 end
@@ -1021,14 +1023,20 @@ local REOPEN_WAIT = 60                                     -- s: how long a chos
 hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     if not state.car or not state.origin then return end
     if state.wantGen ~= state.gen then
-        if loaded then unloadCar() end
+        if loaded then
+            unloadCar()
+            -- a car change reaches every client at once: the watchers spread their loads over a few seconds
+            if state.driver ~= me and not owning() then state.loadAfter = timer.realtime() + 0.5 + math.random() * 3.5 end
+        end
         state.car, state.gen = state.wantCar, state.wantGen
     end
     if not loaded then
+        if state.loadAfter and timer.realtime() < state.loadAfter then return end
         local pj = want(state.car .. ".json")
         local dat = want(state.car .. ".dat")
         if not (pj and dat) then return end
-        state.phys = NFSC.prepare(json.decode(pj, true))
+        if not U.mayBig("json", #pj + #dat * 0.01) then return end        -- a decode can't yield: wait for headroom
+        state.phys = NFSC.prepare(U.big("json", #pj + #dat * 0.01, json.decode, pj, true))
         state.stockPhys = state.phys
         -- the exe trig tables for every client (a watcher builds no chase camera; the police light flash needs sin16)
         do for _ in next, NOJIT do end local X = state.phys.camera.exe
@@ -1055,7 +1063,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     local load = cpuLoad()
     if state.prompt and not driving() then state.prompt = nil end
     -- just taken: the saved car first (when it is another and on the car list), else this car's saved setup
-    if state.restoreClaim and #state.jobs == 0 and load < JOB_LOAD then
+    if state.restoreClaim and #state.jobs == 0 and U.left() > 0 then
         local sv, list = saveOf(), carListReady()
         if list ~= nil then
             state.restoreClaim = nil
@@ -1069,7 +1077,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     runJobs(load)
     -- the body's parts once their files are here (a new draw info: nfsc_draw.lua reads the part list)
     -- (paced as the jobs: at least every JOB_WAIT s under load)
-    if state.parts and state.parts.pending and (load < JOB_LOAD or timer.realtime() - (state.partsAt or 0) >= JOB_WAIT) then
+    if state.parts and state.parts.pending and (U.left() > 0 or timer.realtime() - (state.partsAt or 0) >= JOB_WAIT) then
         state.partsAt = timer.realtime()
         local ok, changed = pcall(state.parts.frame, state.parts)
         if not ok then say("the car's parts failed: " .. tostring(changed)); state.parts.pending = false

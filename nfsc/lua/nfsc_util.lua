@@ -132,4 +132,40 @@ function U.deepCopy(v) for _ in next, NOJIT do end
 end
 function U.clamp(x, lo, hi) for _ in next, NOJIT do end if x < lo then return lo elseif x > hi then return hi end return x end
 
+-- ------------------------------------------------------------------ one CPU budget (STARFALL_PERF_PLAN phase 1)
+-- Starfall's quota is a moving average over N frames (sf_timebuffersize), checked inside the running hook: one frame may
+-- spend avg + N * (quota - avg) before it throws. Steady work (jobs paced by U.left) stays under T * quota; a call that
+-- can't yield (createFromImage, json.decode, BuildFromTriangles) asks U.mayBig first, with a cost learned per kind.
+local BT, BN = 0.8, 100
+local costEma, bigDenied = {}, {}
+function U.left() for _ in next, NOJIT do end
+    local q = cpuMax()
+    return BT * q - cpuTotalAverage() -- seconds the steady work may still add to the average
+end
+-- seconds a job may spend now: its own slice, or what is left of the budget, whichever is less (0 = skip this frame)
+function U.slice(max) for _ in next, NOJIT do end
+    local l = U.left()
+    if l <= 0 then return 0 end
+    return max < l * 4 and max or l * 4
+end
+function U.mayBig(kind, units) for _ in next, NOJIT do end
+    local q = cpuMax()
+    local avg = cpuTotalAverage()
+    local allow = avg + BN * (BT * q - avg)
+    local cost = (costEma[kind] or 0) * (units or 1)
+    if allow >= cost * 1.5 and allow > 0 then bigDenied[kind] = 0; return true end
+    local n = (bigDenied[kind] or 0) + 1
+    bigDenied[kind] = n
+    return n > 120                                         -- (never starve: after 120 refusals go ahead)
+end
+-- time a big call and learn its cost per unit (bytes, vertices)
+function U.big(kind, units, fn, ...) for _ in next, NOJIT do end
+    local t0 = timer.systime()
+    local a, b, c = fn(...)
+    local per = (timer.systime() - t0) / math.max(units or 1, 1)
+    local old = costEma[kind]
+    costEma[kind] = old and (old * 0.7 + per * 0.3) or per
+    return a, b, c
+end
+
 return U
