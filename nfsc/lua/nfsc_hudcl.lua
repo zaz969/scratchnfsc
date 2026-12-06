@@ -33,8 +33,9 @@ H.__index = H
 -- (yields between the head's decode and the engine's build when run in a coroutine: H.loader)
 function H.new(dat, car, tag, yielding) for _ in next, NOJIT do end
     local self = setmetatable({}, H)
-    local n = tonumber(string.sub(dat, 1, 8))
-    self.head = json.decode(string.sub(dat, 9, 8 + n), true)
+    local head, base = U.head(dat)
+    local n = base - 8
+    self.head = head
     if yielding then coroutine.yield() end
     self.dat, self.base, self.tag = dat, 8 + n, tag or "hud"
     local hd = self.head

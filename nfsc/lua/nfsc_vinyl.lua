@@ -677,9 +677,8 @@ end
 -- ---------------------------------------------------------------- the library
 -- lib.dat -> {consts, fit_table, vinyls, dat, base}; a shape's points read from the payload when first used
 function M.library(dat) for _ in next, NOJIT do end
-    local n = tonumber(string.sub(dat, 1, 8))
-    local head = json.decode(string.sub(dat, 9, 8 + n), true)
-    return { consts = head.consts, fit_table = head.fit_table, vinyls = head.vinyls, dat = dat, base = 8 + n }
+    local head, base = U.head(dat)
+    return { consts = head.consts, fit_table = head.fit_table, vinyls = head.vinyls, dat = dat, base = base }
 end
 local function shapePoints(lib, sh) for _ in next, NOJIT do end
     if sh.P then return sh.P end

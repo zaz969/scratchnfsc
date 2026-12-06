@@ -34,9 +34,9 @@ local M = {}
 M.__index = M
 
 local function datOf(s) for _ in next, NOJIT do end
-    local n = tonumber(string.sub(s, 1, 8))
-    if not n then return nil end
-    return { head = json.decode(string.sub(s, 9, 8 + n), true), dat = s, base = 8 + n }
+    local head, base = U.head(s)
+    if not head then return nil end
+    return { head = head, dat = s, base = base }
 end
 
 -- ctx: {want(file) -> string | nil (nfsc_cl.lua's download / local read), say(msg)}

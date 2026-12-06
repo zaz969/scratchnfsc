@@ -43,11 +43,11 @@ Body.__index = Body
 -- dat: the whole <car>.dat as a string. opts: {units = Source units per metre, name = a short tag for temp files}
 function Body.new(dat, opts) for _ in next, NOJIT do end
     local self = setmetatable({}, Body)
-    local n = tonumber(sub(dat, 1, 8))
-    if not n then error("not a chip body file") end
-    self.head = json.decode(sub(dat, 9, 8 + n), true)
+    local head, base = U.head(dat)
+    if not head then error("not a chip body file") end
+    self.head = head
     self.dat = dat
-    self.base = 8 + n                                      -- payload offset 0 = byte base + 1
+    self.base = base                                      -- payload offset 0 = byte base + 1
     self.body = self.head.body
     self.units = opts.units
     self.tag = opts.name or self.head.car
@@ -73,9 +73,9 @@ function Body:payload(at, len) for _ in next, NOJIT do end return sub(self.dat, 
 -- another chip file the body draws from (tools/export_chip_parts.py: a part's <part>.dat, the car's parts/<car>/car.dat):
 -- {dat, base, head, tag}. Its models' draws carry it as d.src (addDraw reads their bytes there).
 function Body.source(dat, tag) for _ in next, NOJIT do end
-    local n = tonumber(sub(dat, 1, 8))
-    if not n then error("not a chip data file") end
-    return { dat = dat, base = 8 + n, head = json.decode(sub(dat, 9, 8 + n), true), tag = tag }
+    local head, base = U.head(dat)
+    if not head then error("not a chip data file") end
+    return { dat = dat, base = base, head = head, tag = tag }
 end
 -- a source's textures (head.tex / head.sheets, as <car>.dat's) added to the body's: a hash the body has keeps its own.
 -- A source's sheets are appended once (src.sheetOff).

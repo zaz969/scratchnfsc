@@ -113,6 +113,18 @@ function U.key(t, k) for _ in next, NOJIT do end
     if v == nil and type(k) == "string" and find(k, "^%d+$") then v = t[tonumber(k)] end
     return v
 end
+-- a chip .dat's head ('%08d' length + head + payload) -> head table, payload base (byte base + 1 = offset 0). The head
+-- is JSON in older files, or Lua table source (tools/lua_head.py: no json.decode, so no Sanitize walk over every
+-- value) compiled here in an empty environment; both give the same table (keys as strings, as json.decode(s, true))
+function U.head(dat) for _ in next, NOJIT do end
+    local n = tonumber(sub(dat, 1, 8))
+    if not n then return nil end
+    local s = sub(dat, 9, 8 + n)
+    if byte(s, 1) == 123 then return json.decode(s, true), 8 + n end          -- "{": JSON
+    local f, e = loadstring(s, "head", "t", {})
+    if not f then error("bad data head: " .. tostring(e)) end
+    return f(), 8 + n
+end
 -- a table tools/export_chip_fe.py split for GMod's json.decode breadth limit ({__chunks = {part, ...}}) joined back:
 -- list parts appended in order, object parts merged; anything else returned as it is
 function U.unchunk(v) for _ in next, NOJIT do end

@@ -40,10 +40,8 @@ local SPARE_PACKAGES = { "FeCustomizeParts.fng" }         -- copied ahead of the
 local SPARE_SLICE = 100                                   -- objects copied per step
 local function blob(dat, base, b) for _ in next, NOJIT do end return string.sub(dat, base + b.at + 1, base + b.at + b.size) end
 local function build(dat) for _ in next, NOJIT do end
-    local n = tonumber(string.sub(dat, 1, 8))
-    local head = json.decode(string.sub(dat, 9, 8 + n), true)
+    local head, base = U.head(dat)
     coroutine.yield()
-    local base = 8 + n
     local J = {}
     for k, b in pairs(head.json) do for _ in next, NOJIT do end J[k] = b end
     local S = { dat = dat, head = head, base = base }
