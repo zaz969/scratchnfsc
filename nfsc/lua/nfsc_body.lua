@@ -14,8 +14,8 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 --             lerp(k v1, r1 t.rgb, t.a), r1 = c10.x (v1 - W) + W, alpha = t.a v1.w; other effects tex x colour;
 --   state   = the texture's render state word (0x73B9E0): alpha test (ref), blend (additive when dest = ONE).
 -- DEVIATION (playbook Phase 9; post materials only, memory post-materials-only): Source lights the car
--- (VertexLitGeneric) in place of the game's light context; specular / envmap / flakes are not drawn yet; every
--- material is two-sided (NOCULL, as the page draws).
+-- (VertexLitGeneric) in place of the game's light context; envmap + specular as Source's cubemap + phong (finishOf);
+-- flakes are not drawn; every material is two-sided (NOCULL, as the page draws).
 -- Starfall limits (libs_cl/render.lua, libs_sh/mesh.lua, libs_cl/file.lua): render targets are 1024 x 1024 (the
 -- atlas pages), 40 user materials, 200 holograms, 1000 meshes / 1M triangles, 256 temp files, all per owner.
 
@@ -60,6 +60,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.rt = { {} }                                       -- the page render targets
     self.rtLive = 1
     self.mats = {}                                         -- material key -> user material
+    self.dynMats = {}                                      -- page material key with a G-menu paint finish -> its source
     self.sets = {}                                         -- built mesh sets by signature
     self.holos = {}
     self.meshes = {}
@@ -271,6 +272,66 @@ local function colourFields(c, effect) for _ in next, NOJIT do end
     return { q(k * col[1]), q(k * col[2]), q(k * col[3]) }, { q(r1[1]), q(r1[2]), q(r1[3]) },
         { q(col[1]), q(col[2]), q(col[3]) }, q(op)
 end
+-- The finish of a car-shader draw (reflection + gloss) as Source VertexLitGeneric parameters. CHIP DEVIATION (post
+-- materials only): the car shaders' terms (IDI_CAR_FX / IDI_CARNORMALMAP_FX technique 0, tools/d3dsm.py) mapped onto
+-- Source's, with the map's cubemap in place of the game's ENVIROMAP and Source's lights in place of the light context:
+--   envmap   ps: + 2 env(R) v2.rgb (1 - min(t.a, cvVinylScales.z)) [back faces x 0.25]; vs: v2.rgb = cvEnvmapMin +
+--            cvEnvmapRange fe, fe = min((N.V)^cvPowers.z, cvClampAndScales.y) cvClampAndScales.w. Source has one tint per
+--            material: fe averaged over N.V in [0, 1] (paints: range < 0, so the game's reflection is stronger at grazing
+--            angles; the average keeps its overall strength). The texture-alpha mask is left out (one tint per page).
+--   specular ps: per light pow(sat(L.R), cvPowers.y) (cvSpecularMin + cvSpecularRange pow) colour (1 - min(t.a,
+--            cvVinylScales.y)) -> Source phong: exponent cvPowers.y, tint cvSpecularMin + cvSpecularRange / 2, no
+--            fresnel; Source's lights are far brighter than the game's garage lights (0x746A00), hence SPEC_SCALE.
+-- Phong in VertexLitGeneric needs a $bumpmap: null-bumpmap (garrysmod_dir.vpk, 16 x 16 of (128, 128, 255)) is flat, so
+-- the lit normal stays the mesh normal (no tangents needed).
+local ENV_SCALE = 1               -- the game's 2x env term, as is (tune here after a look in GMod)
+local SPEC_SCALE = 0.125          -- Source phong boost per unit of the game's specular colour
+local FIN_Q = 8                   -- finish values rounded to 1/8, exponents to powers of 2 (similar finishes share one
+                                  -- Source material: each finish is another material and hologram per page)
+local FIN_MAT_CAP = 28            -- body materials at most before fixed finishes stop splitting materials (40 per
+                                  -- owner; the paint's finishes always split)
+local function finishOf(c, effect) for _ in next, NOJIT do end
+    if not c or not (effect == "CarShader" or effect == "CARNORMALMAP") then return nil end
+    local pz, cy, sw = c.cvPowers[3], c.cvClampAndScales[2], c.cvClampAndScales[4]
+    local fe, N = 0, 16
+    for i = 0, N - 1 do for _ in next, NOJIT do end fe = fe + min(((i + 0.5) / N) ^ pz, cy) * sw end
+    fe = fe / N
+    local function q(x) for _ in next, NOJIT do end return floor(max(x, 0) * FIN_Q + 0.5) / FIN_Q end
+    local env, spec, any = {}, {}, false
+    for i = 1, 3 do for _ in next, NOJIT do end
+        env[i] = q(ENV_SCALE * 2 * (c.cvEnvmapMin[i] + c.cvEnvmapRange[i] * fe))
+        spec[i] = q(SPEC_SCALE * (c.cvSpecularMin[i] + c.cvSpecularRange[i] * 0.5))
+        any = any or env[i] > 0 or spec[i] > 0
+    end
+    if not any then return nil end
+    local e = 0
+    if spec[1] + spec[2] + spec[3] > 0 then e = 2 ^ floor(math.log(max(c.cvPowers[2], 1)) / math.log(2) + 0.5) end
+    return { env = env, spec = spec, exp = e,
+        key = table.concat({ env[1], env[2], env[3], spec[1], spec[2], spec[3], e }, "/") }
+end
+-- a material takes a finish (nil: plain); Source reads the env_cubemap string when the shader initialises (recompute)
+local function applyFinish(m, f) for _ in next, NOJIT do end
+    if f then
+        m:setString("$envmap", "env_cubemap")
+        m:setVector("$envmaptint", Vector(f.env[1], f.env[2], f.env[3]))
+        local s = f.spec[1] + f.spec[2] + f.spec[3]
+        if s > 0 then
+            m:setString("$bumpmap", "null-bumpmap")
+            m:setInt("$phong", 1)
+            m:setFloat("$phongexponent", f.exp)
+            m:setFloat("$phongboost", 1)
+            m:setVector("$phongtint", Vector(f.spec[1], f.spec[2], f.spec[3]))
+            m:setVector("$phongfresnelranges", Vector(1, 1, 1))
+        else
+            m:setInt("$phong", 0)
+        end
+    else
+        m:setUndefined("$envmap")
+        m:setInt("$phong", 0)
+    end
+end
+Body.finishOf = finishOf
+
 -- dyn: the paint source ("ride+0x280" / "ride+0x380") whose colours the G menu changes: its pieces are identified without
 -- the colour values and repainted in place (Body:recolour), so a paint change does not rebuild any geometry
 local function pieceSpec(self, texHash, c, effect, dyn) for _ in next, NOJIT do end
@@ -283,7 +344,7 @@ local function pieceSpec(self, texHash, c, effect, dyn) for _ in next, NOJIT do 
     local direct = t and t.direct and not (car and t.format ~= "DXT1")
     local fill, mul, colq, a = colourFields(c, effect)
     local spec = { tex = h, want = texHash, t = t, car = car, kind = kind, ref = ref, direct = direct, dyn = dyn, effect = effect,
-        fill = fill, mul = mul, col = colq, a = a }
+        fill = fill, mul = mul, col = colq, a = a, fin = dyn and finishOf(c, effect) or nil }
     -- (a picture the chip makes, kid "img": one identity for every new picture, so a new one repaints the piece in place)
     local tk = t and (((dyn or t.kid == "img") and t.kid) or (t.sheet .. "/" .. t.x .. "/" .. t.y)) or "-"
     if dyn then
@@ -373,19 +434,21 @@ end
 function Body:setPieceColours(sp, new) for _ in next, NOJIT do end
     local same = sp.a == new.a and sp.t == new.t
     for i = 1, 3 do for _ in next, NOJIT do end same = same and sp.fill[i] == new.fill[i] and sp.mul[i] == new.mul[i] and sp.col[i] == new.col[i] end
-    if same then return true end
+    local finSame = (sp.fin and sp.fin.key) == (new.fin and new.fin.key)
+    if same and finSame then return true end
     if sp.direct ~= new.direct or (sp.direct and sp.t ~= new.t) then return false end    -- a material of its own holds the texture
-    sp.fill, sp.mul, sp.col, sp.a, sp.t = new.fill, new.mul, new.col, new.a, new.t
+    sp.fill, sp.mul, sp.col, sp.a, sp.t, sp.fin = new.fill, new.mul, new.col, new.a, new.t, new.fin
     if sp.direct then
         local m = self.mats["direct:" .. sp.key]
         if m then
+            applyFinish(m, sp.fin)
             local c = sp.car and sp.mul or sp.col
             m:setVector("$color2", Vector(c[1] / 255, c[2] / 255, c[3] / 255))
             if sp.kind ~= "solid" then m:setFloat("$alpha", sp.a / 255) end
             m:recompute()
         end
-    else
-        setDirtyPage(self, sp)
+    elseif not same then
+        setDirtyPage(self, sp)                             -- (a page material's finish: Body:recolour sets it)
     end
     return true
 end
@@ -404,6 +467,7 @@ function Body:recolour() for _ in next, NOJIT do end
                 -- a later build already made the piece it now resolves to: this one is left over (a set built before the
                 -- texture existed), so it goes instead of forcing another rebuild
                 if self.pieces[new.key] then stale[#stale + 1] = sp.key else ok = false end
+            elseif not sp.direct and (sp.fin == nil) ~= (new.fin == nil) then ok = false   -- (plain <-> finish material)
             elseif not self:setPieceColours(sp, new) then ok = false end
         else
             local t = texOf(self, sp.want or sp.tex)
@@ -419,6 +483,14 @@ function Body:recolour() for _ in next, NOJIT do end
         for _, k in ipairs(stale) do for _ in next, NOJIT do end self.pieces[k] = nil end
         -- (cached sets may still use them: only the shown one is kept)
         for sig, set in pairs(self.sets) do for _ in next, NOJIT do end if set ~= self.current then freeSet(self, set); self.sets[sig] = nil end end
+    end
+    -- the page materials that follow a paint source take its finish as it is now
+    for key, dyn in pairs(self.dynMats) do for _ in next, NOJIT do end
+        local m = self.mats[key]
+        local c = dyn == "ride+0x280" and B.ride_paint and B.ride_paint.constants
+            or dyn == "ride+0x380" and B.ride_paint1 and B.ride_paint1.constants or nil
+        local f = finishOf(c, "CarShader")
+        if m and f then applyFinish(m, f); m:recompute() end
     end
     return ok
 end
@@ -654,12 +726,26 @@ local KIND_FLAGS = { solid = F_NOCULL, test = F_NOCULL + F_ALPHATEST, blend = F_
 
 -- the material of a piece: atlas pieces share one per (kind, alpha ref, page); a texture larger than a page has its
 -- own (its image's texture, the colour as $color2)
-function Body:materialFor(sp) for _ in next, NOJIT do end
+-- (a page material per finish too: "~" the finish key, or "~dyn:" the paint source, whose finish follows the G menu's
+-- paint (Body:recolour); past FIN_MAT_CAP materials a new fixed finish shares the plain material)
+function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     local key
-    if sp.direct then key = "direct:" .. sp.key else key = sp.kind .. ":" .. sp.ref .. "#" .. sp.page end
+    fin = sp.dyn and sp.fin or fin
+    if sp.direct then
+        key = "direct:" .. sp.key .. (fin and not sp.dyn and ("~" .. fin.key) or "")
+    else
+        local fk = fin and (sp.dyn and ("dyn:" .. sp.dyn) or fin.key) or nil
+        key = sp.kind .. ":" .. sp.ref .. (fk and ("~" .. fk) or "") .. "#" .. sp.page
+        if fk and not sp.dyn and not self.mats[key] and (self.matN or 0) >= FIN_MAT_CAP then
+            key = sp.kind .. ":" .. sp.ref .. "#" .. sp.page
+        end
+    end
     local m = self.mats[key]
     if m then return m, key end
     m = material.create("VertexLitGeneric")
+    self.matN = (self.matN or 0) + 1
+    if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin) end
+    if sp.dyn and string.find(key, "~dyn:", 1, true) then self.dynMats[key] = sp.dyn end
     m:setInt("$flags", KIND_FLAGS[sp.kind])
     if sp.kind == "test" then m:setFloat("$alphatestreference", sp.ref / 255) end
     if sp.direct then
@@ -866,15 +952,16 @@ local function drawPieces(self, e, md, d) for _ in next, NOJIT do end
     local tex0 = d.tex and d.tex[1]
     if not tex0 then return {} end
     local c, dyn = constantsOf(self, md, d, e.swaps)
+    local fin = not dyn and finishOf(c, d.effect) or nil
     local bit_ = lightBit(self, partTable, tex0)
     if not bit_ then
         local sp = self:piece(tableTexture(self, partTable, tex0, 0), c, d.effect, dyn)
-        return sp and { { sp = sp } } or {}
+        return sp and { { sp = sp, fin = fin } } or {}
     end
     local out = {}
     for state = 0, 1 do for _ in next, NOJIT do end
         local sp = self:piece(tableTexture(self, partTable, tex0, state == 1 and bit_ or 0), c, d.effect, dyn)
-        if sp then out[#out + 1] = { sp = sp, light = { bit = bit_, state = state } } end
+        if sp then out[#out + 1] = { sp = sp, fin = fin, light = { bit = bit_, state = state } } end
     end
     return out
 end
@@ -923,7 +1010,7 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
             for di, d in ipairs(md.draws) do for _ in next, NOJIT do end
                 local morph = d.prov and d.group and "|m" or ""   -- morphable draws in their own groups
                 for _, P in ipairs(drawPieces(self, e, md, d)) do for _ in next, NOJIT do end
-                    local _, mkey = self:materialFor(P.sp)
+                    local _, mkey = self:materialFor(P.sp, P.fin)
                     local lk = P.light and (P.light.bit .. ":" .. P.light.state) or "-"
                     local gk = mkey .. "|" .. lk .. fam .. morph
                     local g = groupAdd(holder, gk, mkey, P.light, P.sp.kind)
@@ -1223,6 +1310,7 @@ function Body:destroy() for _ in next, NOJIT do end
     if self.copy then self.copy:destroy() end
     for _, name in pairs(self.rt[1]) do for _ in next, NOJIT do end pcall(render.destroyRenderTarget, name) end
     self.holos, self.meshes, self.mats, self.sets, self.current, self.meshRef = {}, {}, {}, {}, nil, {}
+    self.dynMats, self.matN = {}, 0
 end
 
 return Body
