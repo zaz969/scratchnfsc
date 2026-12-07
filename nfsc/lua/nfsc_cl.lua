@@ -362,23 +362,45 @@ end
 -- The customize record's look on this client's car: colours (the body rebuilt), ride height (a new draw info), and
 -- (not for a preview) the performance pairs: the car data from 0x6CD770's attributes (NFSC.applyPerformance on the stock
 -- data), the proxy / render state / draw info made anew and the controller's sim restarted from its last snapshot.
-local function applyLook(L, preview) for _ in next, NOJIT do end
+local function applyLookA(L) for _ in next, NOJIT do end
     local changed, rideChanged, recoloured = Menu.applyLook(state.body.body, L, CUST)
     if recoloured and not changed and not state.body:recolour() then changed = true end   -- paint only: repaint, no rebuild
     if changed then state.body:invalidate(); state.bodyWork = true
     elseif recoloured then state.bodyWork = true end
     if rideChanged then state.info = drawInfo(); state.bodyWork = true end
     if L.slots and state.parts then state.parts:set(L) end               -- parts, rims, decals, Autosculpt (as their files arrive)
-    if preview or Menu.samePairs(L.pairs, state.pairs) then return end
-    local ok, phys = pcall(NFSC.applyPerformance, state.stockPhys, L.pairs)
-    if not ok then say("the game refuses this setup: " .. tostring(phys)); return end
-    state.pairs = L.pairs
-    state.phys = phys
-    state.proxy = NFSC.Car.new(phys, { ground = ground })
-    state.rend = R.CarRender.new(phys, state.proxy)
-    state.rend.lite = true
-    state.info = drawInfo(); state.bodyWork = true
-    state.rcam, state.rsim, state.sim = nil, nil, nil
+end
+-- the performance rebuild in three steps (each a job of its own when queued, so no frame pays for all of it)
+local function perfSteps(L) for _ in next, NOJIT do end
+    if Menu.samePairs(L.pairs, state.pairs) then return {} end
+    local phys
+    return {
+        function() for _ in next, NOJIT do end
+            local ok, r = pcall(NFSC.applyPerformance, state.stockPhys, L.pairs)
+            if not ok then say("the game refuses this setup: " .. tostring(r)); phys = nil; return end
+            phys = r
+        end,
+        function() for _ in next, NOJIT do end if phys then state.pairs = L.pairs; state.phys = phys; state.proxy = NFSC.Car.new(phys, { ground = ground }) end end,
+        function() for _ in next, NOJIT do end
+            if not phys then return end
+            state.rend = R.CarRender.new(phys, state.proxy)
+            state.rend.lite = true
+            state.info = drawInfo(); state.bodyWork = true
+            state.rcam, state.rsim, state.sim = nil, nil, nil
+        end,
+    }
+end
+local function applyLook(L, preview) for _ in next, NOJIT do end
+    applyLookA(L)
+    if preview then return end
+    for _, f in ipairs(perfSteps(L)) do for _ in next, NOJIT do end f() end
+end
+-- CHIP DEVIATION (cost, PORT_EXCEPTIONS 28): a look that arrives with the car (saved setup, another player's record,
+-- the menu's close) goes through the jobs, one small step a frame, each only when the car is built and the CPU has room
+local function queueLook(L) for _ in next, NOJIT do end
+    local q = state.jobs
+    q[#q + 1] = function() for _ in next, NOJIT do end applyLookA(L) end
+    for _, f in ipairs(perfSteps(L)) do for _ in next, NOJIT do end q[#q + 1] = f end
 end
 -- ------------------------------------------------------------------ the owner's saved setups
 -- Whoever takes the car (Take Ownership at their first G; nfsc_sv.lua nfsc_claim) has their setups kept on their own
@@ -466,8 +488,7 @@ local function restoreSetup() for _ in next, NOJIT do end
     if not ok or not L then return end
     state.recBlob, state.record = e.blob, nil
     local q = state.jobs
-    q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, true) end
-    q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, false) end
+    queueLook(L)
     q[#q + 1] = function() for _ in next, NOJIT do end sendRec(e.look, e.blob) end
 end
 -- CHIP DEVIATION (cost): closing the menu applies its record over the next frames, one part a frame (the look, the
@@ -495,8 +516,7 @@ local function closeMenu() for _ in next, NOJIT do end
     state.record = rec
     local L = Menu.lookOf(rec)
     local q = state.jobs
-    q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, true) end
-    q[#q + 1] = function() for _ in next, NOJIT do end applyLook(L, false) end
+    queueLook(L)
     q[#q + 1] = function() for _ in next, NOJIT do end
         -- everyone else: the look at once, the whole record kept for when they open the menu (and the owner's saved)
         local blob, look = Menu.encode(rec), Menu.encodeLook(L)
@@ -506,13 +526,24 @@ local function closeMenu() for _ in next, NOJIT do end
 end
 -- the jobs: one a frame while the CPU allows, at least one every JOB_WAIT s
 local JOB_WAIT = 0.5
+local JOB_STARVE = 5                                       -- s: a job that never got room goes ahead only with headroom
+local function carBusy() for _ in next, NOJIT do end
+    local b, p = state.body, state.parts
+    return not b or not b.settled or (p and (p.pending or p.vjob)) or false
+end
 local function runJobs(load) for _ in next, NOJIT do end
     local q = state.jobs
-    if #q == 0 then return end
+    if #q == 0 then state.jobSince = nil; return end
     local now = timer.realtime()
-    if U.left() <= 0 and now - (state.jobAt or 0) < JOB_WAIT then return end
-    state.jobAt = now
-    table.remove(q, 1)()
+    state.jobSince = state.jobSince or now                 -- when the job at the head started to wait
+    local starved = now - state.jobSince >= JOB_STARVE
+    -- the car's own build comes first; a look job is a rebuild on top of it
+    if carBusy() and not starved then return end
+    if U.left() <= 0 and not starved then return end
+    if not U.mayBig("job", 1) then return end
+    state.jobSince = now
+    local f = table.remove(q, 1)
+    U.big("job", 1, f)
 end
 -- the car list (cars.json: the cars with chip data, tools/sf_build.py); without it the menu has no CAR SELECT.
 -- nil while it downloads
@@ -1065,7 +1096,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         end)
         loaded = true
         say(state.car .. " loaded")
-        if state.pendingLook then applyLook(state.pendingLook, false); state.pendingLook = nil end
+        if state.pendingLook then queueLook(state.pendingLook); state.pendingLook = nil end
         if owning() and not state.restoreClaim then restoreSetup() end
         -- the car this client chose in the menu: the menu again (index.html toggleMenu(true): no intro sound)
         if state.reopenAt and timer.realtime() - state.reopenAt < REOPEN_WAIT and driving() then
@@ -1209,7 +1240,7 @@ net.receive("nfsc_rec", function() for _ in next, NOJIT do end
     state.recBlob = net.readData(n)
     state.record = nil                                       -- decoded when this client opens the menu
     local L = Menu.decodeLook(look)
-    if loaded then applyLook(L, false) else state.pendingLook = L end
+    if loaded then queueLook(L) else state.pendingLook = L end
 end)
 
 -- No permission request: Starfall's client defaults allow everything this chip uses for its own owner and for anyone
