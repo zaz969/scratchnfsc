@@ -212,7 +212,7 @@ function M:load(v, worldPos) for _ in next, NOJIT do end
         if ch.dead or v.ch ~= ch then snd:stop(); return end
         ch.snd = snd
         if v.loop then snd:setLooping(true) end
-        if ch.d3 then snd:setFade(FADE_NEAR, FADE_FAR); if worldPos then snd:setPos(worldPos) end end
+        if ch.d3 then snd:setFade(FADE_NEAR, FADE_FAR); if v.pos or worldPos then snd:setPos(v.pos or worldPos) end end
         snd:setVolume(0)
         snd:play()
         ch.started = timer.realtime()
@@ -253,6 +253,17 @@ function M:sirenVoice(on, d3) for _ in next, NOJIT do end
     local v = self.voices.siren
     if v and (not on or v.d3 ~= d3) then self:release(v); self.voices.siren = nil; v = nil end
     if on and not v then self.voices.siren = { file = "siren_mb.abk", idx = 2, loop = true, gain = 0.5, pitch = 1, pan = 0, d3 = d3 } end
+end
+-- an impact at `speed` m/s (nfsc_cl.lua COL): one of the game's collision stitch samples by strength. APPROX: the
+-- stitch tables are not traced; the samples (picked by length and spectrum, web/bake_sound.js), levels and thresholds
+-- are chosen.
+local HITS = { { 3, 4, 22, 25 }, { 219, 222, 223, 226 }, { 324, 327, 330, 333 } }
+function M:impact(speed, d3, pos) for _ in next, NOJIT do end
+    local set = HITS[speed < 4 and 1 or speed < 12 and 2 or 3]
+    self.serial = self.serial + 1
+    self.voices["hit" .. self.serial] = { file = "stich_collision_mb.abk", idx = set[1 + self.serial % #set], loop = false, once = true,
+        gain = U.clamp(speed / 12, 0.2, 0.8), pitch = 0.95 + math.random() * 0.1, pan = 0, d3 = d3, pos = pos, born = timer.realtime() }
+    if NFSC_MOCK then NFSC_MOCK.impacts = (NFSC_MOCK.impacts or 0) + 1 end
 end
 -- an FE sound index (the G menu's ctx.onSound)
 function M:feSound(i) for _ in next, NOJIT do end
@@ -295,7 +306,7 @@ function M:mix(worldPos) for _ in next, NOJIT do end
                 local s = ch.snd
                 setIf(ch, "vol", v.eff, function(x) for _ in next, NOJIT do end s:setVolume(x) end, 0.002)
                 setIf(ch, "rate", v.pitch * dop, function(x) for _ in next, NOJIT do end s:setPitch(x) end, 0.002)
-                if ch.d3 then if worldPos then s:setPos(worldPos) end
+                if ch.d3 then if worldPos and not v.pos then s:setPos(worldPos) end
                 else setIf(ch, "pan", v.pan, function(x) for _ in next, NOJIT do end s:setPan(x) end, 0.01) end
             end
         elseif ch then self:release(v) end

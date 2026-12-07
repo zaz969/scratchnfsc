@@ -157,6 +157,37 @@ net.receive("nfsc_car", function(_, from) for _ in next, NOJIT do end
     tellSetup(nil)
 end)
 
+-- impacts (nfsc_cl.lua COL): the controller's, passed on to everyone else
+net.receive("nfsc_hit", function(_, from) for _ in next, NOJIT do end
+    if from ~= controller then return end
+    local v = net.readUInt(8)
+    local to = {}
+    for _, p in ipairs(find.allPlayers()) do for _ in next, NOJIT do end if p:isValid() and p ~= from then to[#to + 1] = p end end
+    if #to == 0 or net.getBytesLeft() < 200 then return end
+    net.start("nfsc_hit")
+    net.writeUInt(v, 8)
+    net.send(to, true)
+end)
+-- a crash with another chip's car: its half of the impulse, from this car's controller to that chip, and from there to
+-- that car's controller
+net.receive("nfsc_bump", function(_, from) for _ in next, NOJIT do end
+    if from ~= controller then return end
+    local ent = entity(net.readUInt(16))
+    local f = {}
+    for i = 1, 10 do for _ in next, NOJIT do end f[i] = net.readFloat() end
+    if not ent or not ent:isValid() or ent == chip() then return end
+    pcall(hook.runRemote, ent, "nfsc_bump", f)
+end)
+hook.add("remote", "nfsc_bump", function(sender, _, tag, f) for _ in next, NOJIT do end
+    if tag ~= "nfsc_bump" or sender == chip() or type(f) ~= "table" then return end
+    if not controller or not controller:isValid() or net.getBytesLeft() < 200 then return end
+    for i = 1, 10 do for _ in next, NOJIT do end if type(f[i]) ~= "number" then return end end
+    net.start("nfsc_bump")
+    net.writeUInt(sender:entIndex(), 16)
+    for i = 1, 10 do for _ in next, NOJIT do end net.writeFloat(f[i]) end
+    net.send(controller)
+end)
+
 -- the seats, one each 0.3 s as the prop allowance lets it
 local tries = 0
 timer.create("nfsc_seats", 0.3, 0, function() for _ in next, NOJIT do end

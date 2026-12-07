@@ -678,7 +678,7 @@ local function impulse(b, p, n) for _ in next, NOJIT do end
     local wr = v3cross(b.w, r)
     local vp = { b.vel[1] + wr[1], b.vel[2] + wr[2], b.vel[3] + wr[3] }
     local vn = v3dot(vp, n)
-    if vn >= 0 then return end
+    if vn >= 0 then return 0 end
     local rn = v3cross(r, n)
     local k = b.invMass + v3dot(n, v3cross(rowx(rn, b.Iinv), r))
     local j = -(1 + CONTACT_E) * vn / k
@@ -696,7 +696,191 @@ local function impulse(b, p, n) for _ in next, NOJIT do end
         b.vel = { b.vel[1] - t[1] * jt * b.invMass, b.vel[2] - t[2] * jt * b.invMass, b.vel[3] - t[3] * jt * b.invMass }
         b.w = { b.w[1] - dwt[1], b.w[2] - dwt[2], b.w[3] - dwt[3] }
     end
+    return -vn
 end
+
+-- ------------------------------------------------------------------ impacts and the other NFSC cars (user 2026-12-07)
+-- Every chip draws its car with holograms, so no trace meets another car. The chips on one client tell each other their
+-- car's box (hook.runRemote); the controller that finds its box inside another takes its half of a two-body impulse and
+-- sends the other half to that car's controller (nfsc_bump: client -> its server -> hook.runRemote -> that server ->
+-- its controller), because the other side sees this car late, already stopped. DEVIATION (PORT_EXCEPTIONS 5): box
+-- against box with chosen restitution / friction, not the game's collision.
+local COL = { mine = {}, theirs = {}, pending = {}, hitAt = 0, hitV = 0, peers = {} }
+local CAR_E, CAR_MU = 0.2, 0.3
+local HIT_MIN, HIT_GAP, BUMP_ONCE, BUMP_EVERY = 1.5, 0.25, 0.3, 0.05
+-- an impact at `speed` m/s against the surface: heard here, and passed on to everyone else
+function COL.hit(speed) for _ in next, NOJIT do end
+    local now = timer.realtime()
+    if speed < HIT_MIN or (now - COL.hitAt < HIT_GAP and speed < COL.hitV * 1.5) then return end
+    COL.hitAt, COL.hitV = now, speed
+    if soundOK() then state.snd:impact(speed, false) end
+    if net.getBytesLeft() > 200 then
+        net.start("nfsc_hit")
+        net.writeUInt(U.clamp(floor(speed * 8), 0, 255), 8)
+        net.send(nil, true)
+    end
+end
+net.receive("nfsc_hit", function() for _ in next, NOJIT do end
+    local speed = net.readUInt(8) / 8
+    if not soundOK() or controlling() or state.far or not state.pivot then return end
+    state.snd:impact(speed, not riding(), state.pivot:getPos())
+end)
+-- this chip's car as the others collide with it (every client: the sim's car, or the one played back)
+function COL.share() for _ in next, NOJIT do end
+    if not state.origin or not state.phys or state.far then return end
+    local car = state.sim and state.sim.car
+    if not car then
+        if #state.snaps == 0 then return end
+        car = state.proxy
+    end
+    local b = car and car.body
+    if not b then return end
+    local p = worldOf(toW(b.pos))
+    local I = state.sim and b.Iinv or b:worldInvInertia()
+    return { id = chip():entIndex(), p = { p[1], p[2], p[3] }, M = b.M, h = car.dims, com = b.com, vel = b.vel,
+        w = state.sim and b.w or { 0, 0, 0 }, invMass = b.invMass, Iinv = I }
+end
+hook.add("remote", "nfsc_car", function(sender, _, tag) for _ in next, NOJIT do end
+    if tag == "nfsc_car" and sender ~= chip() then return COL.share() end
+end)
+-- the others' boxes, asked once a frame, in this car's physics frame
+function COL.others() for _ in next, NOJIT do end
+    local now = timer.realtime()
+    if COL.at == now then return COL.peers end
+    COL.at = now
+    local out, o = {}, state.origin
+    for _, r in ipairs(hook.runRemote(nil, "nfsc_car") or {}) do for _ in next, NOJIT do end
+        local q = r[1]
+        if type(q) == "table" and q.id and q.p and q.M and q.h then
+            q.pos = fromW({ (q.p[1] - o[1]) / UNITS, (q.p[2] - o[2]) / UNITS, (q.p[3] - o[3]) / UNITS })
+            out[#out + 1] = q
+        end
+    end
+    COL.peers = out
+    return out
+end
+-- a box's reach along n
+local function reach(M, h, n) for _ in next, NOJIT do end return h[1] * math.abs(v3dot(M[1], n)) + h[2] * math.abs(v3dot(M[2], n)) + h[3] * math.abs(v3dot(M[3], n)) end
+-- the least overlap of two boxes (separating axes): depth and the normal from b to a; nil when apart
+function COL.overlap(a, ah, b) for _ in next, NOJIT do end
+    local d = { a.pos[1] - b.pos[1], a.pos[2] - b.pos[2], a.pos[3] - b.pos[3] }
+    local R = reach
+    if v3dot(d, d) > (ah[1] + ah[2] + ah[3] + b.h[1] + b.h[2] + b.h[3]) ^ 2 then return end
+    local best, bn, score = nil, nil, math.huge
+    local function axis(x, bias) for _ in next, NOJIT do end
+        local l = math.sqrt(v3dot(x, x))
+        if l < 1e-4 then return true end
+        local n = { x[1] / l, x[2] / l, x[3] / l }
+        local s = v3dot(d, n)
+        local o = R(a.M, ah, n) + R(b.M, b.h, n) - math.abs(s)
+        if o <= 0 then return false end
+        if o * bias < score then
+            score, best = o * bias, o
+            bn = s < 0 and { -n[1], -n[2], -n[3] } or n
+        end
+        return true
+    end
+    for i = 1, 3 do for _ in next, NOJIT do end if not axis(a.M[i], 1) or not axis(b.M[i], 1) then return end end
+    for i = 1, 3 do for _ in next, NOJIT do end for j = 1, 3 do for _ in next, NOJIT do end if not axis(v3cross(a.M[i], b.M[j]), 1.05) then return end end end
+    return best, bn
+end
+-- where they touch: the corners of either box inside the other, averaged (edge against edge: between the centres)
+function COL.point(a, ah, b) for _ in next, NOJIT do end
+    local sum, n = { 0, 0, 0 }, 0
+    local function corners(x, xh, y, yh) for _ in next, NOJIT do end
+        for i = 1, 8 do for _ in next, NOJIT do end
+            local s = SAMPLES[i]
+            local o = rowx({ s[1] * xh[1], s[2] * xh[2], s[3] * xh[3] }, x.M)
+            local p = { x.pos[1] + o[1], x.pos[2] + o[2], x.pos[3] + o[3] }
+            local d = { p[1] - y.pos[1], p[2] - y.pos[2], p[3] - y.pos[3] }
+            if math.abs(v3dot(d, y.M[1])) <= yh[1] + 0.02 and math.abs(v3dot(d, y.M[2])) <= yh[2] + 0.02
+                and math.abs(v3dot(d, y.M[3])) <= yh[3] + 0.02 then
+                sum[1], sum[2], sum[3], n = sum[1] + p[1], sum[2] + p[2], sum[3] + p[3], n + 1
+            end
+        end
+    end
+    corners(a, ah, b, b.h)
+    corners(b, b.h, a, ah)
+    if n == 0 then return { (a.pos[1] + b.pos[1]) / 2, (a.pos[2] + b.pos[2]) / 2, (a.pos[3] + b.pos[3]) / 2 } end
+    return { sum[1] / n, sum[2] / n, sum[3] / n }
+end
+local function arm(b, p) for _ in next, NOJIT do end local cg = rowx(b.com, b.M); return { p[1] - b.pos[1] - cg[1], p[2] - b.pos[2] - cg[2], p[3] - b.pos[3] - cg[3] } end
+local function kick(b, r, J) for _ in next, NOJIT do end
+    local dw = rowx(v3cross(r, J), b.Iinv)
+    b.vel = { b.vel[1] + J[1] * b.invMass, b.vel[2] + J[2] * b.invMass, b.vel[3] + J[3] * b.invMass }
+    b.w = { b.w[1] + dw[1], b.w[2] + dw[2], b.w[3] + dw[3] }
+end
+-- one other car: this body pushed half the way out; unless that car's controller already sent this crash's impulse,
+-- the impulse taken here and its opposite queued for them
+function COL.car(car, q) for _ in next, NOJIT do end
+    local b = car.body
+    local depth, n = COL.overlap(b, car.dims, q)
+    if not depth then return end
+    local p = COL.point(b, car.dims, q)
+    local d = depth / 2 + CONTACT_SLOP
+    b.pos = { b.pos[1] + n[1] * d, b.pos[2] + n[2] * d, b.pos[3] + n[3] * d }
+    local now = timer.realtime()
+    if now - (COL.theirs[q.id] or -1) < BUMP_ONCE then return end
+    local ra, rb = arm(b, p), arm(q, p)
+    local wa, wb = v3cross(b.w, ra), v3cross(q.w, rb)
+    local v = {}
+    for i = 1, 3 do for _ in next, NOJIT do end v[i] = b.vel[i] + wa[i] - q.vel[i] - wb[i] end
+    local vn = v3dot(v, n)
+    if vn >= 0 then return end
+    local function k(x) for _ in next, NOJIT do end return b.invMass + q.invMass + v3dot(x, v3cross(rowx(v3cross(ra, x), b.Iinv), ra))
+        + v3dot(x, v3cross(rowx(v3cross(rb, x), q.Iinv), rb)) end
+    local j = -(1 + CAR_E) * vn / k(n)
+    local J = { n[1] * j, n[2] * j, n[3] * j }
+    local vt = { v[1] - n[1] * vn, v[2] - n[2] * vn, v[3] - n[3] * vn }
+    local tl = math.sqrt(v3dot(vt, vt))
+    if tl > 1e-6 then
+        local t = { vt[1] / tl, vt[2] / tl, vt[3] / tl }
+        local jt = math.min(tl / k(t), CAR_MU * j)
+        J = { J[1] - t[1] * jt, J[2] - t[2] * jt, J[3] - t[3] * jt }
+    end
+    kick(b, ra, J)
+    COL.mine[q.id] = now
+    COL.hit(-vn)
+    local s = COL.pending[q.id]
+    if not s then s = { J = { 0, 0, 0 }, speed = 0 }; COL.pending[q.id] = s end
+    for i = 1, 3 do for _ in next, NOJIT do end s.J[i] = s.J[i] - J[i] end
+    s.off = { p[1] - q.pos[1], p[2] - q.pos[2], p[3] - q.pos[3] }
+    s.push = { -n[1] * d, -n[2] * d, -n[3] * d }
+    s.speed = math.max(s.speed, -vn)
+end
+function COL.flush() for _ in next, NOJIT do end
+    local now = timer.realtime()
+    if now - (COL.sentAt or 0) < BUMP_EVERY then return end
+    local id, s = next(COL.pending)
+    if not id or net.getBytesLeft() < 300 then return end
+    COL.pending[id], COL.sentAt = nil, now
+    net.start("nfsc_bump")
+    net.writeUInt(id, 16)
+    for _, v in ipairs({ s.J, s.off, s.push }) do for _ in next, NOJIT do end for i = 1, 3 do for _ in next, NOJIT do end net.writeFloat(v[i]) end end
+    net.writeFloat(s.speed)
+    net.send()
+end
+-- the other car's half, for this controller's car (woken if it rests)
+net.receive("nfsc_bump", function() for _ in next, NOJIT do end
+    local id = net.readUInt(16)
+    local f = {}
+    for i = 1, 10 do for _ in next, NOJIT do end f[i] = net.readFloat() end
+    if not controlling() or not state.sim then return end
+    local now = timer.realtime()
+    if now - (COL.mine[id] or -1) < BUMP_ONCE then return end   -- both found it: each has taken its own
+    COL.theirs[id] = now
+    for i = 1, 10 do for _ in next, NOJIT do end if f[i] ~= f[i] or math.abs(f[i]) > 1e6 then return end end
+    local b = state.sim.car.body
+    local J = { f[1], f[2], f[3] }
+    local dv = math.sqrt(v3dot(J, J)) * b.invMass
+    if dv > 60 then return end
+    local p = { b.pos[1] + U.clamp(f[4], -5, 5), b.pos[2] + U.clamp(f[5], -5, 5), b.pos[3] + U.clamp(f[6], -5, 5) }
+    kick(b, arm(b, p), J)
+    b.pos = { b.pos[1] + U.clamp(f[7], -0.5, 0.5), b.pos[2] + U.clamp(f[8], -0.5, 0.5), b.pos[3] + U.clamp(f[9], -0.5, 0.5) }
+    state.rest = 0
+    COL.hit(f[10])
+end)
+
 local function samplePoints(car) for _ in next, NOJIT do end
     local b, h = car.body, car.dims
     local out = {}
@@ -716,7 +900,7 @@ local function bodySweep(car) for _ in next, NOJIT do end
     local b = car.body
     local to = samplePoints(car)
     local o = state.origin
-    local push, pn = 0, nil
+    local push, pn, top = 0, nil, 0
     for i = 1, #to do for _ in next, NOJIT do end
         local p0, p1 = sweepFrom[i], to[i]
         local w0, w1 = toW(p0), toW(p1)
@@ -727,7 +911,7 @@ local function bodySweep(car) for _ in next, NOJIT do end
             local H = tr.HitPos
             local hp = fromW({ (H[1] - o[1]) / UNITS, (H[2] - o[2]) / UNITS, (H[3] - o[3]) / UNITS })
             local pen = -((p1[1] - hp[1]) * n[1] + (p1[2] - hp[2]) * n[2] + (p1[3] - hp[3]) * n[3])
-            impulse(b, p1, n)
+            top = math.max(top, impulse(b, p1, n))
             if pen > push then push = pen; pn = n end
         end
     end
@@ -736,9 +920,11 @@ local function bodySweep(car) for _ in next, NOJIT do end
         b.pos = { b.pos[1] + pn[1] * d, b.pos[2] + pn[2] * d, b.pos[3] + pn[3] * d }
     end
     sweepFrom = nil
+    if top > 0 then COL.hit(top) end
 end
 
 local function bodyContact(car, dt) for _ in next, NOJIT do end
+    for _, q in ipairs(COL.others()) do for _ in next, NOJIT do end COL.car(car, q) end
     if CONFIG.GROUND == "flat" then return end
     bodySweep(car)                                         -- the sweep meets the ground too (gravity moves the points into it)
 end
@@ -1003,6 +1189,7 @@ local function frame() for _ in next, NOJIT do end
                 end
             end
             sim:advance(fdt)                               -- 0x761150([0xA99A5C])
+            COL.flush()
             if sim.sumScaled > 0 then
                 rd:worldUpdate(sim.sumScaled); fxUpdate(rd, sim.sumScaled); rd:update(sim.sumScaled)
                 state.cam:frame(sim.sumReal)
@@ -1141,7 +1328,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
             prefetch(c .. ".json", 1); prefetch(c .. ".dat", 1); prefetch("parts/" .. c .. "/car.dat", 1)
             if riding() then prefetch("hud.dat", 1) end
             prefetch("post/post.json", 1); prefetch("post/flares.png", 1); prefetch("post/vignette.png", 1)
-            prefetch("snd/common.json", 1)
+            prefetch("snd/common.json", 1); prefetch("snd/stich_collision_mb.abk.dat", 2)
             -- only the player at the wheel / the owner uses the menu's files and the car list (CPU and bandwidth, user 2026-12-06)
             if state.driver == me or owning() then prefetch("menu.dat", 2); prefetch("cars.json", 2) end
         end
