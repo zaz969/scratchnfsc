@@ -300,7 +300,7 @@ local function startVinyl(self, L) for _ in next, NOJIT do end
     self.vjob = job
 end
 -- a slice of the compositor job (cl think, every frame while there is one): load = the chip's CPU share
-local VJOB_SLICE = 0.006
+local VJOB_SLICE = 0.004
 local VJOB_DEBOUNCE = 0.15                                  -- one picture swap (a sheet upload) per this many seconds while keys are held
 local function vinylApply(self, res) for _ in next, NOJIT do end
     -- the composite in place: ride +0x48's texture and the tables with / without layers
@@ -320,11 +320,11 @@ function M:tick(load) for _ in next, NOJIT do end
     local co = self.vjob
     if not co then return end
     local slice = U.slice(VJOB_SLICE)
-    if slice <= 0 then return end
+    if slice <= 0 or U.hot() then return end
     local from = timer.systime()
     VINYL.deadline(from + slice)
     PNG.deadline(from + slice)
-    while timer.systime() - from < slice do for _ in next, NOJIT do end
+    while timer.systime() - from < slice and not U.hot() do for _ in next, NOJIT do end
         coroutine.resume(co)                               -- (Starfall's resume is unprotected: an error goes up)
         if coroutine.status(co) == "dead" then
             self.vjob = nil

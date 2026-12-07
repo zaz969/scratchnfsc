@@ -28,7 +28,9 @@ local M = {}
 
 local DL = math.huge                                       -- the running slice's end (never yields without one)
 function M.deadline(t) for _ in next, NOJIT do end DL = t or math.huge end
-local function tick() for _ in next, NOJIT do end if now() >= DL then yield() end end
+-- (also near the CPU quota, whatever the deadline says: the rest of the frame has spent the headroom)
+local avg, quota = cpuTotalAverage, cpuMax
+local function tick() for _ in next, NOJIT do end if now() >= DL or (avg and DL < math.huge and avg() > 0.88 * quota()) then yield() end end
 local CHUNK = 16384
 -- t[0 .. n-1] = 0 for the entries not made yet (o.made counts them, so a run cut off goes on where it stopped)
 local function make(o, t, n) for _ in next, NOJIT do end

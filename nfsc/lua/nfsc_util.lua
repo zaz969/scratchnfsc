@@ -195,10 +195,36 @@ function U.mayBig(kind, units) for _ in next, NOJIT do end
     bigDenied[kind] = n
     return n > 120                                         -- (never starve: after 120 refusals go ahead)
 end
+-- ------------------------------------------------------------------ the guard and the CPU report
+-- hot: the average is close to the quota, so everything that can wait does. The report (the chip owner's console) names
+-- where the time went whenever the average passes REPORT_AT, and any single call longer than SLOW.
+local HOT, REPORT_AT, SLOW, WINDOW = 0.88, 0.8, 0.04, 1
+function U.hot() for _ in next, NOJIT do end return cpuTotalAverage() > HOT * cpuMax() end
+local spent, since, said = {}, 0, 0
+function U.span(tag, t0) for _ in next, NOJIT do end
+    local d = timer.systime() - t0
+    spent[tag] = (spent[tag] or 0) + d
+    if d > SLOW and player() == owner() then print(string.format("nfsc cpu: %s took %.0f ms in one go", tag, d * 1000)) end
+end
+function U.report() for _ in next, NOJIT do end
+    local now = timer.systime()
+    local load = cpuTotalAverage() / cpuMax()
+    if load > REPORT_AT and now - said >= 0.5 and player() == owner() then
+        said = now
+        local list = {}
+        for k, v in pairs(spent) do for _ in next, NOJIT do end list[#list + 1] = { k, v } end
+        table.sort(list, function(a, b) for _ in next, NOJIT do end return a[2] > b[2] end)
+        local t = {}
+        for i = 1, math.min(#list, 6) do for _ in next, NOJIT do end t[i] = string.format("%s %.0f", list[i][1], list[i][2] * 1000) end
+        print(string.format("nfsc cpu %.0f%%, ms in the last %.1f s: %s", load * 100, now - since, table.concat(t, ", ")))
+    end
+    if now - since >= WINDOW then spent, since = {}, now end
+end
 -- time a big call and learn its cost per unit (bytes, vertices)
 function U.big(kind, units, fn, ...) for _ in next, NOJIT do end
     local t0 = timer.systime()
     local a, b, c = fn(...)
+    U.span(kind, t0)
     local per = (timer.systime() - t0) / math.max(units or 1, 1)
     local old = costEma[kind]
     costEma[kind] = old and (old * 0.7 + per * 0.3) or per

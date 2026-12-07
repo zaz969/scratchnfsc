@@ -317,7 +317,7 @@ function M:frame(dt, load) for _ in next, NOJIT do end
     local busy = self.ctx.previewBusy and self.ctx.previewBusy()
     local step = feStep(load)
     if busy and step < PREVIEW_STEP then step = PREVIEW_STEP end
-    if self.acc >= step then
+    if self.acc >= step and not (U.hot() and self.draw.polys) then   -- (near the quota the last picture stays)
         local fdt = math.min(self.acc, FE_MAX_DT)
         self.acc = 0
         self.mask = u32(self.held)

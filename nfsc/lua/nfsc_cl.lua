@@ -1311,7 +1311,10 @@ local REOPEN_WAIT = 60                                     -- s: how long a chos
 hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     hideRiders()
     if not state.car or not state.origin then return end
+    U.report()
+    local t0 = timer.systime()
     dl:pump()
+    U.span("download", t0)
     if state.wantGen ~= state.gen then
         if loaded then
             unloadCar()
@@ -1379,18 +1382,24 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     if state.physStale and state.wantL and #state.jobs == 0 and needsSim() then
         for _, f in ipairs(perfSteps(state.wantL)) do for _ in next, NOJIT do end state.jobs[#state.jobs + 1] = f end
     end
+    local tj = timer.systime()
     runJobs(load)
+    U.span("jobs", tj)
     -- the body's parts once their files are here (a new draw info: nfsc_draw.lua reads the part list)
     -- (paced as the jobs: at least every JOB_WAIT s under load)
-    if state.parts and state.parts.pending and (U.left() > 0 or timer.realtime() - (state.partsAt or 0) >= JOB_WAIT) then
+    if state.parts and state.parts.pending and not U.hot() and (U.left() > 0 or timer.realtime() - (state.partsAt or 0) >= JOB_WAIT) then
         state.partsAt = timer.realtime()
+        local tp = timer.systime()
         local ok, changed = pcall(state.parts.frame, state.parts)
+        U.span("parts", tp)
         if not ok then say("the car's parts failed: " .. tostring(changed)); state.parts.pending = false
         elseif changed then state.info = drawInfo(); state.bodyWork = true end
     end
     -- the layered vinyl compositor's job (nfsc_parts.lua tick: a slice of it while the CPU allows)
     if state.parts and (state.parts.vjob or state.parts.vHeld) then
+        local tv = timer.systime()
         local okv, err = pcall(state.parts.tick, state.parts, load)
+        U.span("vinyl", tv)
         if not okv then say("the vinyl compositor stopped: " .. tostring(err)); state.parts.vjob, state.parts.vnext = nil, nil end
     end
     -- 5.9 frame gate: past LOAD_STOP nothing runs but the controller's physics (a frame without it would freeze the car
@@ -1399,9 +1408,13 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     if state.info and hasPermission("file.writeTemp") and state.post:load() then state.post:setCar(state.info) end
     if state.info and hasPermission("file.writeTemp") and fxLoad() then fxAttach() end
     if load > LOAD_STOP and not controlling() then return end
+    local tf = timer.systime()
     local ok, err = xpcall(frame, function(e, tb) for _ in next, NOJIT do end return tostring(e) .. "\n" .. tostring(tb or debug.traceback()) end)
     if not ok then hook.remove("think", "nfsc_cl"); error(err) end
+    U.span("car", tf)
+    local tm = timer.systime()
     menuFrame(load)
+    U.span("menu", tm)
     -- after the frame has placed the pivot
     state.post:headlight(headOn() and state.info ~= nil and not state.far, state.pivot)
     -- the channels between render ticks (one-shots ending, the menu's sounds)
@@ -1409,9 +1422,13 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     state.sndTicked = false
 end)
 hook.add("renderoffscreen", "nfsc_body", function() for _ in next, NOJIT do end
-    if state.body then state.body:offscreen() end
+    local t0 = timer.systime()
+    if state.body and not U.hot() then state.body:offscreen() end
+    U.span("body", t0)
+    t0 = timer.systime()
     if state.menu then state.menu:offscreen()
     elseif state.hud and riding() then state.hud:offscreen() end
+    U.span("fe textures", t0)
 end)
 local function drawPrompt() for _ in next, NOJIT do end
     local w, h = render.getResolution()
@@ -1425,11 +1442,11 @@ local function drawPrompt() for _ in next, NOJIT do end
 end
 hook.add("drawhud", "nfsc_hud", function() for _ in next, NOJIT do end
     if state.prompt then drawPrompt(); return end
-    if state.menu then state.menu:drawHud(); return end
+    if state.menu then local t0 = timer.systime(); state.menu:drawHud(); U.span("menu draw", t0); return end
     if riding() and view then state.post:drawVignette() end
     if state.hud and riding() and (state.level or 0) < 4 and cpuLoad() < LOAD_STOP then state.hud:draw() end
 end)
-hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d) for _ in next, NOJIT do end
+local function drawEffects(sky, sky3d) for _ in next, NOJIT do end
     if sky or sky3d or not state.info or not state.rend or not state.proxy or (state.level or 0) >= 4 then return end
     -- the render state that runs: the driver's while this client controls the car, else the watcher's
     local rend, c = state.rend, state.proxy
@@ -1455,6 +1472,11 @@ hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d
         local ok, n = pcall(F.P.draw, F.P, vw, mats, function(x, y, z) for _ in next, NOJIT do end return worldOf({ x, y, z }) end)
         if ok then state.fxQuads = n else render.overrideBlend(false); F.off = true; say("particle effects stopped (draw): " .. errText(n)) end
     end
+end
+hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d) for _ in next, NOJIT do end
+    local t0 = timer.systime()
+    drawEffects(sky, sky3d)
+    U.span("effects", t0)
 end)
 hook.add("calcview", "nfsc_camera", function() for _ in next, NOJIT do end
     if state.menu and state.poseCur then

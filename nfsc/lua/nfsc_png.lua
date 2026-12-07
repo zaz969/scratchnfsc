@@ -16,7 +16,9 @@ local M = {}
 
 local DL = math.huge
 function M.deadline(t) for _ in next, NOJIT do end DL = t or math.huge end
-local function tick() for _ in next, NOJIT do end if now() >= DL then yield() end end
+-- (also near the CPU quota, whatever the deadline says: the rest of the frame has spent the headroom)
+local avg, quota = cpuTotalAverage, cpuMax
+local function tick() for _ in next, NOJIT do end if now() >= DL or (avg and DL < math.huge and avg() > 0.88 * quota()) then yield() end end
 local BAND = 32
 
 local CRC = {}
