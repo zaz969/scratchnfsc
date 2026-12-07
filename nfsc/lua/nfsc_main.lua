@@ -15,6 +15,7 @@
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_perf.lua as nfsc_perf.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_custom.lua as nfsc_custom.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_fescreens.lua as nfsc_fescreens.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_look.lua as nfsc_look.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_menucl.lua as nfsc_menucl.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_sfxutil.lua as nfsc_sfxutil.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_carsound.lua as nfsc_carsound.lua

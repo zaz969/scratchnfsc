@@ -20,8 +20,12 @@ local R = require("nfsc_render.lua")
 local DR = require("nfsc_draw.lua")
 local Body = require("nfsc_body.lua")
 local Parts = require("nfsc_parts.lua")
-local HudCl = require("nfsc_hudcl.lua")
-local Menu = require("nfsc_menucl.lua")
+-- CPU (user 2026-12-06): what only the player at the wheel / the owner uses is loaded only on that client: the G menu
+-- (menu + FE engine + screens, ~400 KB of Lua to compile) and the HUD. Everyone shares the small look module.
+local Look = require("nfsc_look.lua")
+local HudCl, Menu = nil, nil
+local function hudMod() for _ in next, NOJIT do end if not HudCl then HudCl = require("nfsc_hudcl.lua") end return HudCl end
+local function menuMod() for _ in next, NOJIT do end if not Menu then Menu = require("nfsc_menucl.lua") end return Menu end
 local CUST = require("nfsc_custom.lua")
 local Sound = require("nfsc_sound.lua")
 local PERF = require("nfsc_perf.lua")
@@ -363,7 +367,7 @@ end
 -- (not for a preview) the performance pairs: the car data from 0x6CD770's attributes (NFSC.applyPerformance on the stock
 -- data), the proxy / render state / draw info made anew and the controller's sim restarted from its last snapshot.
 local function applyLookA(L) for _ in next, NOJIT do end
-    local changed, rideChanged, recoloured = Menu.applyLook(state.body.body, L, CUST)
+    local changed, rideChanged, recoloured = Look.applyLook(state.body.body, L, CUST)
     if recoloured and not changed and not state.body:recolour() then changed = true end   -- paint only: repaint, no rebuild
     if changed then state.body:invalidate(); state.bodyWork = true
     elseif recoloured then state.bodyWork = true end
@@ -372,15 +376,15 @@ local function applyLookA(L) for _ in next, NOJIT do end
 end
 -- the performance rebuild in three steps (each a job of its own when queued, so no frame pays for all of it)
 local function perfSteps(L) for _ in next, NOJIT do end
-    if Menu.samePairs(L.pairs, state.pairs) then return {} end
+    if not state.physStale and Look.samePairs(L.pairs, state.pairs) then return {} end
     local phys
     return {
         function() for _ in next, NOJIT do end
             local ok, r = pcall(NFSC.applyPerformance, state.stockPhys, L.pairs)
-            if not ok then say("the game refuses this setup: " .. tostring(r)); phys = nil; return end
+            if not ok then say("the game refuses this setup: " .. tostring(r)); phys = nil; state.physStale = false; return end
             phys = r
         end,
-        function() for _ in next, NOJIT do end if phys then state.pairs = L.pairs; state.phys = phys; state.proxy = NFSC.Car.new(phys, { ground = ground }) end end,
+        function() for _ in next, NOJIT do end if phys then state.pairs = L.pairs; state.physStale = false; state.phys = phys; state.proxy = NFSC.Car.new(phys, { ground = ground }) end end,
         function() for _ in next, NOJIT do end
             if not phys then return end
             state.rend = R.CarRender.new(phys, state.proxy)
@@ -397,10 +401,18 @@ local function applyLook(L, preview) for _ in next, NOJIT do end
 end
 -- CHIP DEVIATION (cost, PORT_EXCEPTIONS 28): a look that arrives with the car (saved setup, another player's record,
 -- the menu's close) goes through the jobs, one small step a frame, each only when the car is built and the CPU has room
+local function needsSim() for _ in next, NOJIT do end return controlling() or driving() or owning() end
 local function queueLook(L) for _ in next, NOJIT do end
     local q = state.jobs
     q[#q + 1] = function() for _ in next, NOJIT do end applyLookA(L) end
-    for _, f in ipairs(perfSteps(L)) do for _ in next, NOJIT do end q[#q + 1] = f end
+    if needsSim() then
+        for _, f in ipairs(perfSteps(L)) do for _ in next, NOJIT do end q[#q + 1] = f end
+    else
+        -- CPU (user 2026-12-06): a client that only watches the car never runs its physics, so it skips the performance
+        -- rebuild (applyPerformance, a new proxy / render state); it keeps the pairs for the sound and particle levels and
+        -- does the rebuild if it ever takes the controller's place (think: physStale)
+        q[#q + 1] = function() for _ in next, NOJIT do end state.pairs = L.pairs; state.physStale = true; state.wantL = L end
+    end
 end
 -- ------------------------------------------------------------------ the owner's saved setups
 -- Whoever takes the car (Take Ownership at their first G; nfsc_sv.lua nfsc_claim) has their setups kept on their own
@@ -465,10 +477,10 @@ local function saveSetup(blob, look) for _ in next, NOJIT do end
 end
 local function saveRecord(rec) for _ in next, NOJIT do end
     if not rec or not owning() then return end
-    local blob = Menu.encode(rec)
+    local blob = menuMod().encode(rec)
     local e = saveOf().recs[state.car]
     if e and e.blob == blob then return end
-    saveSetup(blob, Menu.encodeLook(Menu.lookOf(rec)))
+    saveSetup(blob, Look.encodeLook(menuMod().lookOf(rec)))
 end
 local function sendRec(look, blob) for _ in next, NOJIT do end
     net.start("nfsc_rec")
@@ -484,7 +496,7 @@ local function restoreSetup() for _ in next, NOJIT do end
     if sv.car ~= state.car then sv.car = state.car; writeSave() end
     local e = sv.recs[state.car]
     if not e then return end
-    local ok, L = pcall(Menu.decodeLook, e.look)
+    local ok, L = pcall(Look.decodeLook, e.look)
     if not ok or not L then return end
     state.recBlob, state.record = e.blob, nil
     local q = state.jobs
@@ -514,12 +526,12 @@ local function closeMenu() for _ in next, NOJIT do end
     local rec = state.menuCtx and state.menuCtx.record
     if not rec then return end
     state.record = rec
-    local L = Menu.lookOf(rec)
+    local L = menuMod().lookOf(rec)
     local q = state.jobs
     queueLook(L)
     q[#q + 1] = function() for _ in next, NOJIT do end
         -- everyone else: the look at once, the whole record kept for when they open the menu (and the owner's saved)
-        local blob, look = Menu.encode(rec), Menu.encodeLook(L)
+        local blob, look = menuMod().encode(rec), Look.encodeLook(L)
         sendRec(look, blob)
         saveSetup(blob, look)
     end
@@ -567,7 +579,7 @@ local function openMenu(load) for _ in next, NOJIT do end
         state.menuWanted = true; return
     end
     if carListReady() == nil then state.menuWanted = true; return end
-    state.menuLoader = state.menuLoader or Menu.loader(dat)
+    state.menuLoader = state.menuLoader or menuMod().loader(dat)
     local now = timer.realtime()
     if (load or 0) > LOAD_STEP_LOAD and now - (state.loadStepAt or 0) < JOB_WAIT then state.menuWanted = true; return end
     state.loadStepAt = now
@@ -577,15 +589,15 @@ local function openMenu(load) for _ in next, NOJIT do end
     state.menuWanted, state.menuLoader, state.menuSaid = false, nil, false
     if #state.jobs > 0 then while #state.jobs > 0 do for _ in next, NOJIT do end table.remove(state.jobs, 1)() end end   -- the last closing first
     if not state.record and state.recBlob then
-        local S = Menu.sharedOf(dat)
-        local okr, r = pcall(Menu.decode, state.recBlob, S.db, state.body.body.cartype)   -- (a saved one may be older)
+        local S = menuMod().sharedOf(dat)
+        local okr, r = pcall(menuMod().decode, state.recBlob, S.db, state.body.body.cartype)   -- (a saved one may be older)
         state.record = okr and r or nil
     end
     -- the FE's Autosculpt screens read the car's sculpt state: the car's part tables first (nfsc_parts.lua meta)
     if state.parts and (state.parts:meta() == nil or state.parts:vinylMeta() == nil) then state.menuWanted = true; return end
     local VM = state.parts and state.parts:vinylMeta()
     local ctx = { dat = dat, body = state.body.body, phys = state.stockPhys, carName = state.car, record = state.record,
-        show = function(rec, edit) for _ in next, NOJIT do end applyLook(Menu.lookOf(rec, edit), true) end,
+        show = function(rec, edit) for _ in next, NOJIT do end applyLook(menuMod().lookOf(rec, edit), true) end,
         sculptState = function() for _ in next, NOJIT do end return state.parts and state.parts:sculptState() end,
         presetLayers = VM and VM.preset_layers or nil,
         feSounds = soundOK() and state.snd:feMap() or nil, onSound = function(i) for _ in next, NOJIT do end if soundOK() then state.snd:feSound(i) end end }
@@ -596,7 +608,7 @@ local function openMenu(load) for _ in next, NOJIT do end
     end
     ctx.introPlayed = state.introPlayed
     state.introPlayed = nil
-    local okm, m = pcall(Menu.new, ctx)
+    local okm, m = pcall(menuMod().new, ctx)
     if not okm then say("customize menu stopped: " .. tostring(m)); return end
     state.menuCtx = ctx
     state.menu = m
@@ -899,7 +911,7 @@ local function renderTick(c, rend, cam, dt) for _ in next, NOJIT do end
         if not state.hud then
             local hd = want("hud.dat")
             if hd then
-                state.hudLoader = state.hudLoader or HudCl.loader(hd, c, state.car)
+                state.hudLoader = state.hudLoader or hudMod().loader(hd, c, state.car)
                 state.hud = state.hudLoader.step()
                 if state.hud then state.hudLoader = nil end
             end
@@ -1047,6 +1059,7 @@ local function unloadCar() for _ in next, NOJIT do end
     state.sim, state.rendDriver, state.cam, state.rcam, state.rsim = nil, nil, nil, nil, nil
     state.hud, state.hudLoader = nil, nil
     state.record, state.recBlob, state.pendingLook, state.pairs = nil, nil, nil, nil
+    state.physStale, state.wantL = false, nil
     state.poseCur, state.posePrev, state.camCur, state.camPrev = nil, nil, nil, nil
     state.bodyWork, state.partsSaid, state.far = false, nil, false
     view = nil
@@ -1071,9 +1084,11 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
             state.pfGen = state.gen
             local c = state.car
             prefetch(c .. ".json", 1); prefetch(c .. ".dat", 1); prefetch("parts/" .. c .. "/car.dat", 1)
-            prefetch("hud.dat", 1); prefetch("post/post.json", 1); prefetch("post/flares.png", 1); prefetch("post/vignette.png", 1)
-            prefetch("snd/common.json", 1); prefetch("cars.json", 2)
-            if state.driver == me or owning() then prefetch("menu.dat", 2) end
+            if riding() then prefetch("hud.dat", 1) end
+            prefetch("post/post.json", 1); prefetch("post/flares.png", 1); prefetch("post/vignette.png", 1)
+            prefetch("snd/common.json", 1)
+            -- only the player at the wheel / the owner uses the menu's files and the car list (CPU and bandwidth, user 2026-12-06)
+            if state.driver == me or owning() then prefetch("menu.dat", 2); prefetch("cars.json", 2) end
         end
         if state.loadAfter and timer.realtime() < state.loadAfter then return end
         local pj = want(state.car .. ".json")
@@ -1118,6 +1133,10 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     end
     if state.menu and not driving() then closeMenu() end
     if state.menuWanted then if driving() then openMenu(load) else state.menuWanted, state.menuLoader = false, nil end end
+    -- a watcher that became the controller (or took the car) rebuilds the physics for the setup it skipped
+    if state.physStale and state.wantL and #state.jobs == 0 and needsSim() then
+        for _, f in ipairs(perfSteps(state.wantL)) do for _ in next, NOJIT do end state.jobs[#state.jobs + 1] = f end
+    end
     runJobs(load)
     -- the body's parts once their files are here (a new draw info: nfsc_draw.lua reads the part list)
     -- (paced as the jobs: at least every JOB_WAIT s under load)
@@ -1239,7 +1258,7 @@ net.receive("nfsc_rec", function() for _ in next, NOJIT do end
     local n = net.readUInt(16)
     state.recBlob = net.readData(n)
     state.record = nil                                       -- decoded when this client opens the menu
-    local L = Menu.decodeLook(look)
+    local L = Look.decodeLook(look)
     if loaded then queueLook(L) else state.pendingLook = L end
 end)
 
