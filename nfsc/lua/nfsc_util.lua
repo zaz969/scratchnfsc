@@ -167,11 +167,24 @@ function U.left() for _ in next, NOJIT do end
     return BT * q - cpuTotalAverage() -- seconds the steady work may still add to the average
 end
 -- seconds a job may spend now: its own slice, or what is left of the budget, whichever is less (0 = skip this frame)
+-- (never starve: a job that keeps getting 0 is given STARVE_SLICE every STARVE_EVERY s while the average is under
+-- STARVE_CAP of the quota: a menu keeps the average near the budget, and a part preview must still get built)
+local STARVE_SLICE, STARVE_EVERY, STARVE_CAP = 0.0015, 0.05, 0.93
+local lastGrant = 0
 function U.slice(max) for _ in next, NOJIT do end
     local l = U.left()
-    if l <= 0 then return 0 end
+    if l <= 0 then
+        local now = timer.realtime()
+        if now - lastGrant >= STARVE_EVERY and cpuTotalAverage() < STARVE_CAP * cpuMax() then
+            lastGrant = now
+            return max < STARVE_SLICE and max or STARVE_SLICE
+        end
+        return 0
+    end
     return max < l * 4 and max or l * 4
 end
+-- the cheap hand-over of a wanted look (the heavy work after it is paced by U.slice): only held back near the quota
+function U.room() for _ in next, NOJIT do end return U.left() > 0 or cpuTotalAverage() < STARVE_CAP * cpuMax() end
 function U.mayBig(kind, units) for _ in next, NOJIT do end
     local q = cpuMax()
     local avg = cpuTotalAverage()

@@ -328,7 +328,7 @@ function M:frame(dt, load) for _ in next, NOJIT do end
         self.camPrev, self.camCur, self.camStep = self.camCur, self:camLocal(), step
     end
     local now = timer.realtime()
-    if self.showRec and now - self.showAt >= PREVIEW_REST and U.left() > 0 then
+    if self.showRec and now - self.showAt >= PREVIEW_REST and U.room() then
         local rec, edit = self.showRec, self.showEdit
         self.showRec = nil
         if self.ctx.show then self.ctx.show(rec, edit) end
