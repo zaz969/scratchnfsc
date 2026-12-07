@@ -971,6 +971,59 @@ freeSet = function(self, set) for _ in next, NOJIT do end
 end
 -- the meshes of all but the KEEP_SETS most recently shown sets destroyed (1000 meshes / 1M triangles per owner)
 local KEEP_SETS = 3
+-- The shadow passes of the car draw (nfsc_draw.lua shadowCall: the stock shadow, or EC's neon): strips of the 4 x 4 grid,
+-- the pass's texture over the whole grid x vertex colour (ABGR; 0x80 = 1), alpha blended, depth tested, not written
+-- (index.html drawShadows). toWorld(x, y, z) -> Vector. Returns the quads drawn.
+function Body:shadowReady(passes) for _ in next, NOJIT do end                           -- the passes' sheets (a temp file: not in a render hook)
+    local done = self.shadowDone
+    if not done then done = {}; self.shadowDone = done end
+    for _, p in ipairs(passes) do for _ in next, NOJIT do end
+        if not done[p.tex] then
+            local t = U.key(self.head.tex, string.format("%08x", p.tex))
+            if not t then done[p.tex] = true
+            elseif self.sheets[t.sheet] then done[p.tex] = true
+            else
+                local sh = self.head.sheets[t.sheet + 1]
+                if U.mayBig("image", sh.size or 100000) then U.big("image", sh.size or 100000, self.sheet, self, t.sheet) end
+            end
+        end
+    end
+end
+function Body:drawShadows(passes, toWorld) for _ in next, NOJIT do end
+    local drawn = 0
+    for _, p in ipairs(passes) do for _ in next, NOJIT do end
+        local t = U.key(self.head.tex, string.format("%08x", p.tex))
+        local S = t and self.sheets[t.sheet]
+        if S and #p.strips > 0 then
+            local u0, v0, u1, v1 = t.x / S.w, t.y / S.h, (t.x + t.w) / S.w, (t.y + t.h) / S.h
+            local c = p.colour
+            local cr, cg, cb = min(255, band(c, 0xFF) * 2), min(255, band(rshift(c, 8), 0xFF) * 2), min(255, band(rshift(c, 16), 0xFF) * 2)
+            local ca = band(rshift(c, 24), 0xFF)
+            local W = {}
+            for i, v in ipairs(p.verts) do for _ in next, NOJIT do end W[i] = toWorld(v[1], v[2], v[3]) end
+            local n = #p.strips * 3
+            render.setMaterial(S.image)
+            render.overrideBlend(true, BLEND.SRC_ALPHA, BLEND.ONE_MINUS_SRC_ALPHA, BLENDFUNC.ADD)
+            mesh.generate(nil, MATERIAL.QUADS, n, function() for _ in next, NOJIT do end
+                for _, r in ipairs(p.strips) do for _ in next, NOJIT do end
+                    for j = 0, 2 do for _ in next, NOJIT do end
+                        local a, b, d, e = r * 4 + j + 1, (r + 1) * 4 + j + 1, (r + 1) * 4 + j + 2, r * 4 + j + 2   -- a b d e: one winding
+                        for _, q in ipairs({ a, b, d, e }) do for _ in next, NOJIT do end
+                            local uv = p.uvs[q]
+                            mesh.writePosition(W[q]); mesh.writeColor(cr, cg, cb, ca)
+                            mesh.writeUV(0, u0 + uv[1] * (u1 - u0), v0 + uv[2] * (v1 - v0))
+                            mesh.advanceVertex()
+                        end
+                    end
+                end
+            end)
+            render.overrideBlend(false)
+            drawn = drawn + n
+        end
+    end
+    return drawn
+end
+
 function Body:evict() for _ in next, NOJIT do end
     local list = {}
     for sig, set in pairs(self.sets) do for _ in next, NOJIT do end list[#list + 1] = { sig = sig, set = set } end

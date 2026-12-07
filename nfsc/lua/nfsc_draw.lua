@@ -785,5 +785,24 @@ local function ecTables(body, ec) for _ in next, NOJIT do end
     end
 end
 
-return { CarDrawInfo = CarDrawInfo, draw = draw, lodMetric = lodMetric, viewScale = viewScale, rideInit = rideInit,
+-- index.html ecRender(body) for the chip: the flags come with the car's data (head.ec, tools/export_chip.py), the parts and
+-- their attributes from body.parts (the options' attrs after a rebuild; tools/export_body.py ec_attrs). Floats are stored
+-- as the binary32 value, ints as the raw int32. The lookups are built once per body.parts (a new draw info follows a change).
+local function ecRender(body, flags) for _ in next, NOJIT do end
+    if not flags or not body then return nil end
+    local bySlot, byPart = {}, {}
+    for _, e in ipairs(body.parts) do for _ in next, NOJIT do end
+        if e.part ~= nil and bySlot[e.slot] == nil then bySlot[e.slot] = e end
+        if e.part ~= nil and byPart[e.part] == nil then byPart[e.part] = e.attrs or {} end
+    end
+    local ec = {}
+    for k, v in pairs(flags) do for _ in next, NOJIT do end ec[k] = v end
+    function ec.part(slot) for _ in next, NOJIT do end local e = bySlot[slot]; return e and e.part or nil end
+    function ec.int(p, name) for _ in next, NOJIT do end local a = byPart[p]; return a and a[name] or 0 end
+    function ec.stock(p) for _ in next, NOJIT do end local a = byPart[p]; return a ~= nil and a.A_03B83203 == 1 end
+    function ec.attr(slot, name) for _ in next, NOJIT do end local e = bySlot[slot]; local a = e and e.attrs; return a and a[name] or nil end
+    return ec
+end
+
+return { CarDrawInfo = CarDrawInfo, ecRender = ecRender, draw = draw, lodMetric = lodMetric, viewScale = viewScale, rideInit = rideInit,
     frustumPlanes = frustumPlanes, frustumTest = frustumTest, ecTables = ecTables, bhs = bhs }

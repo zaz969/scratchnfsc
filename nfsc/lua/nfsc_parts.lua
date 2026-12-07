@@ -18,13 +18,14 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 --               PORT_EXCEPTIONS 29) -> a PNG (nfsc_png.lua) as ride +0x48's skin (DUMMY_SKIN<n>) and the skin records
 --               of the tables (0x7CE880 [0xEA], layers present); index.html vinylApply. The compositor runs as a job
 --               over frames (tick); the car keeps its last skin until the new one is made.
--- The CarRenderInfo tables are rebuilt from the stock ones in the page's order (rim, layers, generic, decals).
+-- The CarRenderInfo tables are rebuilt from the stock ones in the page's order (rim, layers, generic, decals, EC's tyres and plate).
 -- Files download as they are needed; the car keeps its current look until every file of the new one has arrived (a
 -- file that fails is left out, as the page goes on without it).
 local U = require("nfsc_util.lua")
 local Body = require("nfsc_body.lua")
 local SC = require("nfsc_sculpt.lua")
 local CUST = require("nfsc_custom.lua")
+local DR = require("nfsc_draw.lua")
 local VINYL = require("nfsc_vinyl.lua")
 local PNG = require("nfsc_png.lua")
 local SKIN = 1024                                          -- the chip's compositor canvas (PORT_EXCEPTIONS 29)
@@ -463,7 +464,7 @@ function M:frame() for _ in next, NOJIT do end
     applyTables(self, st)
     local e = L.paint1
     local lookKey = table.concat({ tostring(L.slots[0x54]), tostring(L.slots[0x5E]), tostring(L.slots[0x64]),
-        tostring(L.slots[0x65]), e and (e.swatch .. ":" .. e.group .. ":" .. e.b4 .. ":" .. e.b5) or "-", tostring(self.vinylVer) }, ",")
+        tostring(L.slots[0x65]), tostring(L.slots[0x46]), tostring(L.slots[0x56]), e and (e.swatch .. ":" .. e.group .. ":" .. e.b4 .. ":" .. e.b5) or "-", tostring(self.vinylVer) }, ",")
     local lookChanged = lookKey ~= self.lookKey
     if lookChanged then self.lookKey = lookKey; self.body:invalidate() end
     if changed and self.models then
@@ -473,6 +474,10 @@ function M:frame() for _ in next, NOJIT do end
         B.models, B.parts = models, self.parts
         self.body.geomVer = (self.body.geomVer or 0) + 1
     end
+    -- ExtendedCustomization's texture records (the tyre and plate textures of the 588 table), last as index.html applyTables
+    -- does: they read the parts just set
+    local ec = DR.ecRender(B, self.body.head.ec)
+    if ec then DR.ecTables(B, ec) end
     self.pending = false
     return changed or lookChanged
 end

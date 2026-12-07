@@ -260,11 +260,13 @@ local function makeCar() for _ in next, NOJIT do end
     state.proxy = NFSC.Car.new(data, { ground = ground })
     state.rend = R.CarRender.new(data, state.proxy)
     state.rend.lite = true                                   -- watchers / passengers: place and wheels only
-    state.info = DR.CarDrawInfo.new(state.body.body, data, { game = 6, allZones = CONFIG.ALL_WHEELS, fixedLod = true })
+    state.info = DR.CarDrawInfo.new(state.body.body, data, { game = 6, allZones = CONFIG.ALL_WHEELS, fixedLod = true,
+        ec = DR.ecRender(state.body.body, state.body.head.ec) })
     state.pivot = holograms.create(worldOf({ 0, 0, 0 }), Angle(), "models/hunter/blocks/cube025x025x025.mdl")
     state.pivot:setNoDraw(true)
 end
-local function drawInfo() for _ in next, NOJIT do end return DR.CarDrawInfo.new(state.body.body, state.phys, { game = 6, allZones = CONFIG.ALL_WHEELS, fixedLod = true }) end
+local function drawInfo() for _ in next, NOJIT do end return DR.CarDrawInfo.new(state.body.body, state.phys, { game = 6, allZones = CONFIG.ALL_WHEELS, fixedLod = true,
+        ec = DR.ecRender(state.body.body, state.body.head.ec) }) end
 
 -- ------------------------------------------------------------------ sound (nfsc_sound.lua)
 -- every client hears the car it draws: the driver and riders in 2D through the chase camera, everyone else in 3D at
@@ -831,6 +833,8 @@ end
 local function bodyTick(rend, vw) for _ in next, NOJIT do end
     vw = vw or eyeView(rend)
     local list = DR.draw(state.info, vw, rend)
+    state.shadows = list.shadows                           -- the stock / neon shadow passes (drawn in nfsc_flares)
+    if state.shadows then state.body:shadowReady(state.shadows) end
     if #list > 0 then
         -- the body pivot at the draw's body matrix (every slot entry's matrix is Md or a fixed offset of it)
         local M = rend.block.M
@@ -1139,6 +1143,10 @@ hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d
     local v = c.body and c.body.vel or { 0, 0, 0 }
     state.post:drawFlares({ pivot = state.pivot, L = rend.pkt and rend.pkt.lightsOn or 0, B = rend.pkt and rend.pkt.lightsBroken or 0,
         t = state.playT or 0, speed = sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]), nos = c.engine and c.engine.nosOn >= 1 })
+    if state.shadows and state.body and not state.far and state.origin then
+        local ok, n = pcall(state.body.drawShadows, state.body, state.shadows, function(x, y, z) for _ in next, NOJIT do end return worldOf({ x, y, z }) end)
+        if ok then state.shadowQuads = n else render.overrideBlend(false); state.shadows = nil; say("car shadow stopped: " .. errText(n)) end
+    end
     local F = state.fx
     if F.P and not F.off and state.origin then
         local setup = render.getViewSetup()
