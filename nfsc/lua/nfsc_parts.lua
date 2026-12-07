@@ -70,7 +70,12 @@ local function jsonOf(self, file) for _ in next, NOJIT do end
     if j ~= nil then return j end
     local s = self.want(file)
     if s == nil then return nil end
-    j = s and json.decode(s, true) or false
+    if s and #s > 4096 then
+        if not U.mayBig("json", #s) then return nil end      -- (the callers wait a frame, as for a download)
+        j = U.big("json", #s, json.decode, s, true) or false
+    else
+        j = s and json.decode(s, true) or false
+    end
     self.files[file] = j
     return j
 end
@@ -270,9 +275,11 @@ local function layerKey(L) for _ in next, NOJIT do end
 end
 local function startVinyl(self, L) for _ in next, NOJIT do end
     local has = L.vinyl and #L.vinyl > 0
-    if not has and not self.vinylState then return end        -- (the page: no context yet and no layers: nothing)
+    if not has and not self.vinylState and not self.vjob then return end   -- (the page: no context yet, no layers)
     local key = layerKey(L)
-    if key == self.vinylKey then return end
+    if key == self.vinylKey then self.vnext = nil; return end
+    -- a running job finishes (a held key still shows steps); the newest look follows it
+    if self.vjob then self.vnext = L; return end
     local meta = jsonOf(self, "vinyl/" .. self.car .. ".json")
     local libSrc = sourceOf(self, "vinyl/lib.dat", "vlib")
     if not meta or not libSrc then return end
@@ -286,16 +293,14 @@ local function startVinyl(self, L) for _ in next, NOJIT do end
         local ride = VINYL.rideFromRecord(list, meta, edit, self.vlib.consts)
         local canvas, note = nil, nil
         if #ride.layers > 0 then canvas, note = self.comp:run(ride, SKIN, SKIN) end
-        local png = canvas and PNG.encode(canvas, SKIN, SKIN) or nil
-        canvas = nil
-        -- the masks go unless a layer is being edited (the editor's next step reuses them and the LOWER cache)
-        if not (edit and edit >= 0) then self.comp:release() end
+        local out = canvas and self.comp.out
+        local png = out and PNG.encode(canvas, SKIN, SKIN, out.png, out.rows) or nil
         self.vjobResult = { co = job, on = #ride.layers > 0, png = png, note = note, dest = meta.skin.dest, list = meta.skin.tables_with_layers }
     end)
     self.vjob = job
 end
 -- a slice of the compositor job (cl think, every frame while there is one): load = the chip's CPU share
-local VJOB_SLICE = 0.004
+local VJOB_SLICE = 0.006
 local VJOB_DEBOUNCE = 0.15                                  -- one picture swap (a sheet upload) per this many seconds while keys are held
 local function vinylApply(self, res) for _ in next, NOJIT do end
     -- the composite in place: ride +0x48's texture and the tables with / without layers
@@ -310,23 +315,27 @@ local function vinylApply(self, res) for _ in next, NOJIT do end
     end
 end
 function M:tick(load) for _ in next, NOJIT do end
-    local held = self.vHeld                                -- a finished result waiting out the debounce (a newer job drops it)
-    if held then
-        if self.vjob then self.vHeld = nil
-        elseif timer.systime() - (self.vApplied or -1) >= VJOB_DEBOUNCE then self.vHeld = nil; vinylApply(self, held) end
-        return
-    end
+    local held = self.vHeld                                -- a finished result waiting out the debounce
+    if held and timer.systime() - (self.vApplied or -1) >= VJOB_DEBOUNCE then self.vHeld = nil; vinylApply(self, held) end
     local co = self.vjob
     if not co then return end
     local slice = U.slice(VJOB_SLICE)
+    if slice <= 0 then return end
     local from = timer.systime()
+    VINYL.deadline(from + slice)
+    PNG.deadline(from + slice)
     while timer.systime() - from < slice do for _ in next, NOJIT do end
         coroutine.resume(co)                               -- (Starfall's resume is unprotected: an error goes up)
         if coroutine.status(co) == "dead" then
             self.vjob = nil
             local res = self.vjobResult
-            if not res or res.co ~= co then return end
-            if timer.systime() - (self.vApplied or -1) >= VJOB_DEBOUNCE then vinylApply(self, res) else self.vHeld = res end
+            if res and res.co == co then
+                self.vjobResult = nil
+                if timer.systime() - (self.vApplied or -1) >= VJOB_DEBOUNCE then self.vHeld = nil; vinylApply(self, res) else self.vHeld = res end
+            end
+            local nxt = self.vnext
+            self.vnext = nil
+            if nxt then startVinyl(self, nxt) end
             return
         end
     end

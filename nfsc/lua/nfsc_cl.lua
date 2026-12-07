@@ -1389,9 +1389,9 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         elseif changed then state.info = drawInfo(); state.bodyWork = true end
     end
     -- the layered vinyl compositor's job (nfsc_parts.lua tick: a slice of it while the CPU allows)
-    if state.parts and state.parts.vjob then
+    if state.parts and (state.parts.vjob or state.parts.vHeld) then
         local okv, err = pcall(state.parts.tick, state.parts, load)
-        if not okv then say("the vinyl compositor stopped: " .. tostring(err)); state.parts.vjob = nil end
+        if not okv then say("the vinyl compositor stopped: " .. tostring(err)); state.parts.vjob, state.parts.vnext = nil, nil end
     end
     -- 5.9 frame gate: past LOAD_STOP nothing runs but the controller's physics (a frame without it would freeze the car
     -- for everyone)

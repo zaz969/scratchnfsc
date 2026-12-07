@@ -4,12 +4,20 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 -- A PNG writer for pixels the chip makes itself (the vinyl compositor's canvas, nfsc_vinyl.lua): Starfall can only make
 -- a texture from an image file (material.createFromImage on a temp file). 8-bit RGBA, filter 0, one zlib stream of
 -- fixed-Huffman deflate blocks whose only matches repeat the previous pixel (distance 4): the canvases are mostly empty
--- or flat colour, so the runs carry most of it. Yields as it goes (call inside a coroutine).
+-- or flat colour, so the runs carry most of it. Each band of 32 rows is its own block (closed by a sync flush) in its
+-- own IDAT chunk, so a band that didn't change is reused with its CRC and Adler-32. Yields when the caller's deadline
+-- passes (M.deadline; call inside a coroutine).
 local band, bor, bxor, rshift, lshift = bit.band, bit.bor, bit.bxor, bit.rshift, bit.lshift
 local char, concat = string.char, table.concat
 local yield = coroutine.yield
+local now = (timer and timer.systime) or os.clock
 
 local M = {}
+
+local DL = math.huge
+function M.deadline(t) for _ in next, NOJIT do end DL = t or math.huge end
+local function tick() for _ in next, NOJIT do end if now() >= DL then yield() end end
+local BAND = 32
 
 local CRC = {}
 for n = 0, 255 do for _ in next, NOJIT do end
@@ -22,7 +30,7 @@ local function crc32(s, c) for _ in next, NOJIT do end
     for i = 1, #s, 4096 do for _ in next, NOJIT do end
         local t = { s:byte(i, math.min(#s, i + 4095)) }
         for j = 1, #t do for _ in next, NOJIT do end c = bxor(CRC[band(bxor(c, t[j]), 0xFF)], rshift(c, 8)) end
-        yield()
+        tick()
     end
     return bxor(c, 0xFFFFFFFF)
 end
@@ -61,16 +69,15 @@ for L = 3, 258 do for _ in next, NOJIT do end
     MB[L], MN[L] = bor(v, lshift(DIST4, n)), n + 5
 end
 
--- canvas: 0-based byte table, B G R A per texel (w x h); returns the PNG file as a string
-function M.encode(canvas, w, h) for _ in next, NOJIT do end
+-- rows y0 .. y1-1: one non-final fixed-Huffman block and an empty stored block (byte aligned), as an IDAT chunk;
+-- returns the chunk and the rows' Adler-32 sums
+local function encodeBand(canvas, w, y0, y1) for _ in next, NOJIT do end
     local out, ob, on = {}, {}, 0
-    local acc, nb = 0, 0
-    local a1, a2 = 1, 0                                    -- adler32 of the raw stream
-    acc, nb = 3, 3                                         -- one final block (1), fixed Huffman (01 as 2 bits, LSB first: 1,0 -> 0b011)
-    -- (bits(1,1); bits(1,2) = 1 | 1<<1 -> 0b011 in three bits)
+    local acc, nb = 2, 3                                   -- BFINAL 0, BTYPE 01
+    local a1, a2 = 1, 0                                    -- adler32 of the band's raw bytes
     local e0 = LC[0]
     local n0 = LN[0]
-    for y = 0, h - 1 do for _ in next, NOJIT do end
+    for y = y0, y1 - 1 do for _ in next, NOJIT do end
         -- filter byte 0 (a1 += 0)
         acc = bor(acc, lshift(e0, nb)); nb = nb + n0
         while nb >= 8 do for _ in next, NOJIT do end on = on + 1; ob[on] = band(acc, 255); acc = rshift(acc, 8); nb = nb - 8 end
@@ -114,18 +121,42 @@ function M.encode(canvas, w, h) for _ in next, NOJIT do end
             end
         end
         if on >= 4096 then out[#out + 1] = char(unpack(ob, 1, on)); on = 0 end
-        if y % 8 == 0 then yield() end
+        tick()
     end
     acc = bor(acc, lshift(LC[256], nb)); nb = nb + LN[256]  -- end of block
+    nb = nb + 3                                            -- an empty stored block: 000, to the byte, 00 00 FF FF
     while nb > 0 do for _ in next, NOJIT do end on = on + 1; ob[on] = band(acc, 255); acc = rshift(acc, 8); nb = nb - 8 end
     out[#out + 1] = char(unpack(ob, 1, on))
-    local adler = (a2 * 65536 + a1) % 4294967296
-    local z = "\120\1" .. concat(out) .. be32(adler)       -- zlib: deflate, 32 K window, no dictionary (78 01)
-    yield()
-    local ihdr = be32(w) .. be32(h) .. char(8, 6, 0, 0, 0)
-    local idat = chunk("IDAT", z)
-    yield()
-    return "\137PNG\r\n\26\n" .. chunk("IHDR", ihdr) .. idat .. chunk("IEND", "")
+    out[#out + 1] = "\0\0\255\255"
+    return chunk("IDAT", concat(out)), a1, a2
+end
+
+local ZHEAD = chunk("IDAT", "\120\1")                     -- zlib: deflate, 32 K window, no dictionary (78 01)
+local IEND = chunk("IEND", "")
+-- canvas: 0-based byte table, B G R A per texel (w x h); returns the PNG file as a string. cache (kept by the caller)
+-- holds the bands; dirty[k] = band k (rows 32k ..) changed since the cache was filled (cleared as bands are redone)
+function M.encode(canvas, w, h, cache, dirty) for _ in next, NOJIT do end
+    cache = cache or {}
+    local parts = { "\137PNG\r\n\26\n", chunk("IHDR", be32(w) .. be32(h) .. char(8, 6, 0, 0, 0)), ZHEAD }
+    local A, B = 1, 0
+    for k = 0, math.ceil(h / BAND) - 1 do for _ in next, NOJIT do end
+        local y0, y1 = k * BAND, math.min(h, (k + 1) * BAND)
+        local c = cache[k]
+        if not c or (dirty and dirty[k]) then
+            cache[k] = nil
+            local data, a1, a2 = encodeBand(canvas, w, y0, y1)
+            c = { data, a1, a2, (y1 - y0) * (4 * w + 1) }
+            cache[k] = c
+            if dirty then dirty[k] = nil end
+        end
+        parts[#parts + 1] = c[1]
+        -- adler32 of the two streams joined
+        B = (B + c[3] + c[4] * (A - 1)) % 65521
+        A = (A + c[2] - 1) % 65521
+    end
+    parts[#parts + 1] = chunk("IDAT", "\3\0" .. be32((B * 65536 + A) % 4294967296))   -- the final (empty) block
+    parts[#parts + 1] = IEND
+    return concat(parts)
 end
 
 return M

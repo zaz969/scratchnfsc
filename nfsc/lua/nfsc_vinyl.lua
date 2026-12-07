@@ -10,17 +10,37 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 -- the same, at half the resolution.
 -- Cost (not in the JS): the masks are cleared only where the last shape wrote (the rest is still zero), the AA fill
 -- reads its blend results from tables (the same binary32 operations, done once per coverage / byte value), the
--- distance pass derives the old bit patterns only for the pixels it reads. The work yields (coroutine) as it goes.
--- Library: vinyl/lib.dat (tools/export_chip_custom.py vinyl): head {consts, fit_table, vinyls: {name: {cx, cy, fit,
--- shapes: [{contours, c07, s08, s09, s0A, s0B, s0C, at, n}]}}}, payload the shapes' points (u16).
+-- distance pass derives the old bit patterns only for the pixels it reads. The work yields (coroutine) when the
+-- caller's deadline passes (M.deadline). The masks, blend buffer, canvas and LOWER are built once and kept; a run
+-- restores only the 32 x 32 tiles the last one wrote.
+-- Library: vinyl/lib.dat (tools/export_chip_custom.py vinyl): head {consts, fit_table, index: {name: {at, len}}},
+-- payload the shapes' points (u16), then one JSON blob per vinyl {cx, cy, fit, shapes: [{contours, c07, s08, s09,
+-- s0A, s0B, s0C, at, n}]}, decoded when the vinyl is first drawn.
 local U = require("nfsc_util.lua")
 local r, tr = U.f32, U.trunc
 local floor, min, max, abs, sqrt = math.floor, math.min, math.max, math.abs, math.sqrt
 local band, bor, rshift, lshift, arshift, tobit = bit.band, bit.bor, bit.rshift, bit.lshift, bit.arshift, bit.tobit
 local byte = string.byte
 local yield = coroutine.yield
+local now = (timer and timer.systime) or os.clock
 
 local M = {}
+
+local DL = math.huge                                       -- the running slice's end (never yields without one)
+function M.deadline(t) for _ in next, NOJIT do end DL = t or math.huge end
+local function tick() for _ in next, NOJIT do end if now() >= DL then yield() end end
+local CHUNK = 16384
+-- t[0 .. n-1] = 0 for the entries not made yet (o.made counts them, so a run cut off goes on where it stopped)
+local function make(o, t, n) for _ in next, NOJIT do end
+    local i = o.made or 0
+    while i < n do for _ in next, NOJIT do end
+        local e = min(i + CHUNK, n)
+        for k = i, e - 1 do for _ in next, NOJIT do end t[k] = 0 end
+        i = e
+        o.made = i
+        tick()
+    end
+end
 
 local K = nil                                              -- exe constants (lib consts)
 local function c(a) for _ in next, NOJIT do end return K["c_" .. string.upper(string.format("%x", a))] end
@@ -54,9 +74,7 @@ function Mask.new(w, h) for _ in next, NOJIT do end
     local self = setmetatable({ w = w, h = h }, Mask)
     self.stride = band(rshift(w - 1, 5) + 4, bit.bnot(3))
     self.S = self.stride * 32
-    local b = {}
-    for i = 0, h * self.S + 63 do for _ in next, NOJIT do end b[i] = 0 end
-    self.bits = b
+    self.bits = {}
     self.rows, self.x0 = {}, self.S
     return self
 end
@@ -66,6 +84,7 @@ function Mask:clear() for _ in next, NOJIT do end
     for y in pairs(self.rows) do for _ in next, NOJIT do end
         local i0 = y * S
         for i = i0 + x0, i0 + S - 1 do for _ in next, NOJIT do end b[i] = 0 end
+        tick()
     end
     self.rows, self.x0 = {}, S
 end
@@ -91,6 +110,7 @@ function Mask:parity() for _ in next, NOJIT do end
         local a = 0
         local i0 = y * S
         for i = i0 + self.x0, i0 + S - 1 do for _ in next, NOJIT do end a = bit.bxor(a, b[i]); b[i] = a end
+        tick()
     end
 end
 
@@ -98,12 +118,22 @@ end
 local Raster = {}
 Raster.__index = Raster
 M.Raster = Raster
--- ws: a workspace {fill, line, stroke, blend} of this size (kept between runs), canvas: 0-based byte table (B G R A)
-function Raster.new(canvas, w, h, ws) for _ in next, NOJIT do end
-    local self = setmetatable({ canvas = canvas, W = w, H = h, fill = ws.fill, line = ws.line, stroke = ws.stroke,
+-- ws: a workspace {fill, line, stroke, blend} of this size (kept between runs), buf: the canvas buffer (px: 0-based
+-- byte table B G R A)
+function Raster.new(buf, w, h, ws) for _ in next, NOJIT do end
+    local self = setmetatable({ buf = buf, canvas = buf.px, W = w, H = h, fill = ws.fill, line = ws.line, stroke = ws.stroke,
         blend = ws.blend, ws = ws, keys = {}, vals = {}, bb2 = { 0xFFFF, 0xFFFF, 0, 0 }, bb1 = { 0xFFFF, 0xFFFF, 0, 0 },
         ebox = { 0xFFFF, 0xFFFF, 0, 0 }, srad = 0 }, Raster)
     return self
+end
+-- the tiles a canvas pass is about to write (x1, y1 exclusive)
+function Raster:touch(x0, y0, x1, y1) for _ in next, NOJIT do end
+    local b = self.buf
+    local tw, used, tiles, rows = b.tw, b.used, b.tiles, b.rows
+    for ty = rshift(y0, 5), rshift(y1 - 1, 5) do for _ in next, NOJIT do end
+        rows[ty] = true
+        for tx = rshift(x0, 5), rshift(x1 - 1, 5) do for _ in next, NOJIT do end local k = ty * tw + tx; used[k] = true; tiles[k] = true end
+    end
 end
 function Raster:remap(key) for _ in next, NOJIT do end                                 -- 0x7B82E0
     for i = 1, #self.keys do for _ in next, NOJIT do end if self.keys[i] == key then return self.vals[i] end end
@@ -208,8 +238,8 @@ function Raster:path(sh) for _ in next, NOJIT do end
             local nxt = (ci + 1 == ncurves) and first or (first + 3 * (ci + 1))
             local qx, qy = tf(nxt)
             self:edgen(F, lx, ly, qx, qy)
+            tick()
         end
-        yield()
     end
     F:parity()
     local W, Hh = self.W, self.H
@@ -223,10 +253,12 @@ function Raster:ops(box, mirror, fn, afterRow) for _ in next, NOJIT do end
     local x0, y0, x1, y1 = box[1], box[2], box[3], box[4]
     local w = self.W
     if x1 <= x0 or y1 <= y0 then return end
+    self:touch(x0, y0, x1, y1)
+    if mirror then self:touch(w - x1, y0, w - x0, y1) end
     for y = y0, y1 - 1 do for _ in next, NOJIT do end
         for x = x0, x1 - 1 do for _ in next, NOJIT do end fn(x, y, x); if mirror and not afterRow then fn(x, y, w - 1 - x) end end
         if mirror and afterRow then for x = x1 - 1, x0, -1 do for _ in next, NOJIT do end fn(x, y, w - 1 - x) end end
-        if y % 16 == 0 then yield() end
+        tick()
     end
 end
 -- coverage count of the 2x2 mask cell of texel (x, y)
@@ -253,54 +285,110 @@ function Raster:fillAA(mask, colour, box, mirror) for _ in next, NOJIT do end
             LUT[n * 4 + j] = t
         end
     end
-    local cv, W = self.canvas, self.W
-    self:ops(box, mirror, function(x, y, px) for _ in next, NOJIT do end
-        local n = n4(mask, x, y)
-        local o = 4 * (y * W + px)
-        local base = n * 4
-        cv[o] = LUT[base + 1][cv[o]]; cv[o + 1] = LUT[base + 2][cv[o + 1]]
-        cv[o + 2] = LUT[base + 3][cv[o + 2]]; cv[o + 3] = LUT[base + 4][cv[o + 3]]
-    end)
+    -- (Raster:ops unrolled, the same visit order; coverage 0 leaves every byte as it is)
+    local cv, W, S, bits = self.canvas, self.W, mask.S, mask.bits
+    local x0, y0, x1, y1 = box[1], box[2], box[3], box[4]
+    if x1 <= x0 or y1 <= y0 then return end
+    self:touch(x0, y0, x1, y1)
+    if mirror then self:touch(W - x1, y0, W - x0, y1) end
+    for y = y0, y1 - 1 do for _ in next, NOJIT do end
+        local m, row = 2 * y * S, 4 * y * W
+        local last = row + 4 * (W - 1)
+        for x = x0, x1 - 1 do for _ in next, NOJIT do end
+            local i = m + 2 * x
+            local base = (bits[i] + bits[i + 1] + bits[i + S] + bits[i + S + 1]) * 4
+            if base ~= 0 then
+                local l1, l2, l3, l4 = LUT[base + 1], LUT[base + 2], LUT[base + 3], LUT[base + 4]
+                local o = row + 4 * x
+                cv[o] = l1[cv[o]]; cv[o + 1] = l2[cv[o + 1]]; cv[o + 2] = l3[cv[o + 2]]; cv[o + 3] = l4[cv[o + 3]]
+                if mirror then
+                    o = last - 4 * x
+                    cv[o] = l1[cv[o]]; cv[o + 1] = l2[cv[o + 1]]; cv[o + 2] = l3[cv[o + 2]]; cv[o + 3] = l4[cv[o + 3]]
+                end
+            end
+        end
+        tick()
+    end
 end
 function Raster:fillHard(mask, colour, box, mirror) for _ in next, NOJIT do end       -- vf+0x1C 0x7B4D80
     local b0, b1, b2, b3 = cbyte(colour, 0), cbyte(colour, 1), cbyte(colour, 2), cbyte(colour, 3)
     local cv, W, S, bits = self.canvas, self.W, mask.S, mask.bits
-    self:ops(box, mirror, function(x, y, px) for _ in next, NOJIT do end
-        local i = 2 * y * S + 2 * x
-        if band(bits[i], bits[i + 1], bits[i + S], bits[i + S + 1]) == 0 then return end
-        local o = 4 * (y * W + px)
-        cv[o] = b0; cv[o + 1] = b1; cv[o + 2] = b2; cv[o + 3] = b3
-    end, true)
+    local x0, y0, x1, y1 = box[1], box[2], box[3], box[4]
+    if x1 <= x0 or y1 <= y0 then return end
+    self:touch(x0, y0, x1, y1)
+    if mirror then self:touch(W - x1, y0, W - x0, y1) end
+    for y = y0, y1 - 1 do for _ in next, NOJIT do end
+        local m, row = 2 * y * S, 4 * y * W
+        local last = row + 4 * (W - 1)
+        for x = x0, x1 - 1 do for _ in next, NOJIT do end
+            local i = m + 2 * x
+            if band(bits[i], bits[i + 1], bits[i + S], bits[i + S + 1]) ~= 0 then
+                local o = row + 4 * x
+                cv[o] = b0; cv[o + 1] = b1; cv[o + 2] = b2; cv[o + 3] = b3
+            end
+        end
+        if mirror then
+            for x = x1 - 1, x0, -1 do for _ in next, NOJIT do end
+                local i = m + 2 * x
+                if band(bits[i], bits[i + 1], bits[i + S], bits[i + S + 1]) ~= 0 then
+                    local o = last - 4 * x
+                    cv[o] = b0; cv[o + 1] = b1; cv[o + 2] = b2; cv[o + 3] = b3
+                end
+            end
+        end
+        tick()
+    end
 end
+-- blendPx that keeps its last result: flat canvas under a flat alpha repeats the same five inputs
+local function blender(cv) for _ in next, NOJIT do end
+    local pa, p0, p1, p2, p3, q0, q1, q2, q3
+    return function(o, a, i, CB, CG, CR, CA) for _ in next, NOJIT do end
+        local c0, c1, c2, c3 = cv[o], cv[o + 1], cv[o + 2], cv[o + 3]
+        if a ~= pa or c0 ~= p0 or c1 ~= p1 or c2 ~= p2 or c3 ~= p3 then
+            pa, p0, p1, p2, p3 = a, c0, c1, c2, c3
+            q0, q1 = b8(r(r(c0 * i) + CB)), b8(r(r(c1 * i) + CG))
+            q2, q3 = b8(r(r(c2 * i) + CR)), b8(r(r(c3 * i) + CA))
+        end
+        cv[o] = q0; cv[o + 1] = q1; cv[o + 2] = q2; cv[o + 3] = q3
+    end
+end
+-- (shadow, glow: alpha 0 leaves every byte as it is)
 function Raster:shadow(colour, dx, dy, box, mirror) for _ in next, NOJIT do end       -- vf+0x18 0x7B4EF0
-    local C = { cbyte(colour, 0), cbyte(colour, 1), cbyte(colour, 2), cbyte(colour, 3) }
-    local W, Hh, bl, cv = self.W, self.H, self.blend, self.canvas
+    local C1, C2, C3, C4 = cbyte(colour, 0), cbyte(colour, 1), cbyte(colour, 2), cbyte(colour, 3)
+    local W, Hh, bl, blend = self.W, self.H, self.blend, blender(self.canvas)
+    local pa, i, CB, CG, CR, CA
     self:ops(box, mirror, function(x, y, px) for _ in next, NOJIT do end
         local sx, sy = x + dx, y + dy
         local a = (sx >= 0 and sy >= 0 and sx < W and sy < Hh) and bl[sy * W + sx] or 0
-        local i = r(1.0 - a)
-        blendPx(cv, 4 * (y * W + px), a, i, r(C[1] * a), r(C[2] * a), r(C[3] * a), r(C[4] * a))
+        if a == 0 then return end
+        if a ~= pa then pa, i, CB, CG, CR, CA = a, r(1.0 - a), r(C1 * a), r(C2 * a), r(C3 * a), r(C4 * a) end
+        blend(4 * (y * W + px), a, i, CB, CG, CR, CA)
     end)
 end
 function Raster:glow(dx, dy, s1, s2, flag, colour, mask, box, mirror) for _ in next, NOJIT do end   -- vf+0x28 0x7B5100
     local fA = rshift(colour, 24)
     local Af, dd = r(fA * K.K255), r(s1 - s2)
     local k = not (abs(dd) >= K.EPS) and K.BIG or r(1.0 / r(dd * dd))
-    local C = { cbyte(colour, 0), cbyte(colour, 1), cbyte(colour, 2) }
-    local W, Hh, dd2, bl, cv = self.W, self.H, r(dd * dd), self.blend, self.canvas
+    local C1, C2, C3 = cbyte(colour, 0), cbyte(colour, 1), cbyte(colour, 2)
+    local W, Hh, dd2, bl, blend = self.W, self.H, r(dd * dd), self.blend, blender(self.canvas)
     local S, bits = mask.S, mask.bits
+    local pv, a, i, CB, CG, CR, CA
     self:ops(box, mirror, function(x, y, px) for _ in next, NOJIT do end
         local mi = 2 * y * S + 2 * x
         if band(bits[mi], bits[mi + 1], bits[mi + S], bits[mi + S + 1]) == 0 then return end
         local sx, sy = x + dx, y + dy
         local v = (sx >= 0 and sy >= 0 and sx < W and sy < Hh) and bl[sy * W + sx] or 0
-        local e = r(v - s1)
-        local T = r(r(r(abs(e) * e) + dd2) * k)
-        T = T > 0 and T or 0; T = 1.0 < T and 1.0 or T
-        if flag then T = r(1.0 - T) end
-        local a = r(T * Af)
-        local i = r(1.0 - a)
-        blendPx(cv, 4 * (y * W + px), a, i, r(C[1] * a), r(C[2] * a), r(C[3] * a), r(a * fA))
+        if v ~= pv then
+            pv = v
+            local e = r(v - s1)
+            local T = r(r(r(abs(e) * e) + dd2) * k)
+            T = T > 0 and T or 0; T = 1.0 < T and 1.0 or T
+            if flag then T = r(1.0 - T) end
+            a = r(T * Af)
+            i, CB, CG, CR, CA = r(1.0 - a), r(C1 * a), r(C2 * a), r(C3 * a), r(a * fA)
+        end
+        if a == 0 then return end
+        blend(4 * (y * W + px), a, i, CB, CG, CR, CA)
     end)
 end
 function Raster:gradient(mask, g, box, mirror) for _ in next, NOJIT do end            -- vf+0x24 0x7C5E50 (g: 1-based copy of the 10 fields)
@@ -359,7 +447,7 @@ function Raster:gradient(mask, g, box, mirror) for _ in next, NOJIT do end      
             end
             for j = 0, 3 do for _ in next, NOJIT do end v[j] = r(v[j] + stp[j]) end
         end
-        if y % 16 == 0 then yield() end
+        tick()
     end
     local cv, W = self.canvas, self.W
     self:ops(box, mirror, function(x, y, pxx) for _ in next, NOJIT do end
@@ -382,6 +470,7 @@ function Raster:clearBlend() for _ in next, NOJIT do end
     local W, bl = self.W, self.blend
     for y = max(d[2], 0), min(d[4], self.H) - 1 do for _ in next, NOJIT do end
         for i = y * W + max(d[1], 0), y * W + min(d[3], W) - 1 do for _ in next, NOJIT do end bl[i] = 0 end
+        tick()
     end
     self.ws.bd = nil
 end
@@ -395,6 +484,7 @@ function Raster:coverToBlend(box) for _ in next, NOJIT do end                   
             local i = 2 * y * S + 2 * x
             bl[y * W + x] = bor(b[i], b[i + 1], b[i + S], b[i + S + 1]) ~= 0 and 1.0 or 0
         end
+        tick()
     end
 end
 function Raster:blur(s, box) for _ in next, NOJIT do end                               -- 0x7B6A40
@@ -411,10 +501,35 @@ function Raster:blur(s, box) for _ in next, NOJIT do end                        
     local B = r(1.0 - r(r(r(b3 + b2) + b1) * inv))
     local W, Hh, buf = self.W, self.H, self.blend
     local x0, x1, y0, y1 = max(box[1], 4), min(box[3], W - 4), max(box[2], 4), min(box[4], Hh - 4)
-    local function step(Y1, Y2, Y3, v, A_) for _ in next, NOJIT do end
+    local function exact(Y1, Y2, Y3, v, A_) for _ in next, NOJIT do end
         local S
         if A_ then S = r(r(r(Y3 * b3) + r(Y2 * b2)) + r(Y1 * b1)) else S = r(r(r(Y3 * b3) + r(Y1 * b1)) + r(Y2 * b2)) end
         return r(r(S * inv) + r(B * v))
+    end
+    -- the same, with U.f32's split written out (binary32 for zero and normals; a tiny result is redone exactly) and the
+    -- last result kept: empty and saturated stretches feed the same four values again and again
+    local m1, m2, m3, mv_, mA, mo
+    local function step(Y1, Y2, Y3, v, A_) for _ in next, NOJIT do end
+        if Y1 == m1 and Y2 == m2 and Y3 == m3 and v == mv_ and A_ == mA then return mo end
+        local p, q, t, c
+        t = Y3 * b3; c = t * 536870913; p = c - (c - t)
+        if A_ then
+            t = Y2 * b2; c = t * 536870913; q = c - (c - t)
+            t = p + q; c = t * 536870913; p = c - (c - t)
+            t = Y1 * b1
+        else
+            t = Y1 * b1; c = t * 536870913; q = c - (c - t)
+            t = p + q; c = t * 536870913; p = c - (c - t)
+            t = Y2 * b2
+        end
+        c = t * 536870913; q = c - (c - t)
+        t = p + q; c = t * 536870913; p = c - (c - t)
+        t = p * inv; c = t * 536870913; p = c - (c - t)
+        t = B * v; c = t * 536870913; q = c - (c - t)
+        t = p + q; c = t * 536870913; p = c - (c - t)
+        if p < 1e-25 and p > -1e-25 then p = exact(Y1, Y2, Y3, v, A_) end
+        m1, m2, m3, mv_, mA, mo = Y1, Y2, Y3, v, A_, p
+        return p
     end
     local n = x1 - x0
     if x0 < x1 and y0 < y1 then self:dirtyBlend(x0, y0, x1, y1) end
@@ -432,7 +547,7 @@ function Raster:blur(s, box) for _ in next, NOJIT do end                        
                 local o = step(Y1, Y2, Y3, buf[row + x1 - 1 - k], k >= nb or k % 4 == 0)
                 buf[row + x1 - 1 - k] = o; Y3 = Y2; Y2 = Y1; Y1 = o
             end
-            if y % 8 == 0 then yield() end
+            tick()
         end
     end
     if x0 < x1 and y0 < y1 then
@@ -441,69 +556,120 @@ function Raster:blur(s, box) for _ in next, NOJIT do end                        
             for y = y0, y1 - 1 do for _ in next, NOJIT do end local o = step(Y1, Y2, Y3, buf[y * W + x], true); buf[y * W + x] = o; Y3 = Y2; Y2 = Y1; Y1 = o end
             Y1, Y2, Y3 = buf[y1 * W + x], buf[(y1 + 1) * W + x], buf[(y1 + 2) * W + x]
             for y = y1 - 1, y0, -1 do for _ in next, NOJIT do end local o = step(Y1, Y2, Y3, buf[y * W + x], true); buf[y * W + x] = o; Y3 = Y2; Y2 = Y1; Y1 = o end
-            if x % 8 == 0 then yield() end
+            tick()
         end
     end
 end
 -- pass 9 0x7B71A0: the box's texels start at 0 (on a LINE cell) or (H << 16 | W), every other texel's start is the
--- bit pattern of its float (only those next to the box are read)
+-- bit pattern of its float (only those next to the box are read). dd = the int32 dx*dx + dy*dy of each.
 function Raster:distance(box) for _ in next, NOJIT do end
     local x0, y0, x1, y1 = box[1], box[2], box[3], box[4]
+    if not (y0 < y1 and x0 < x1) then return end
     local W, Hh, bl, L = self.W, self.H, self.blend, self.line
     local S, lb = L.S, L.bits
-    local dx, dy = {}, {}
+    local ws = self.ws
+    local dx, dy, dd = ws.dx, ws.dy, ws.dd
+    if not dx then dx, dy, dd = {}, {}, {}; ws.dx, ws.dy, ws.dd = dx, dy, dd end
     local far = bor(lshift(band(Hh, 0xFFFF), 16), band(W, 0xFFFF))
     local fx, fy = s16(far), s16(rshift(far, 16))
-    local inBox = y0 < y1 and x0 < x1
-    local function get(i) for _ in next, NOJIT do end                                  -- dx, dy of texel i (outside the box: from the float's bits)
-        local a = dx[i]
-        if a then return a, dy[i] end
+    local fd = tobit(fx * fx + fy * fy)
+    local function outside(i) for _ in next, NOJIT do end
         local b = U.f32Bits(bl[i])
-        a, dy[i] = s16(b), s16(rshift(b, 16))
-        dx[i] = a
-        return a, dy[i]
+        local a, c = s16(b), s16(rshift(b, 16))
+        dx[i], dy[i], dd[i] = a, c, tobit(a * a + c * c)
     end
-    if inBox then
-        for y = y0, y1 - 1 do for _ in next, NOJIT do end
-            for x = x0, x1 - 1 do for _ in next, NOJIT do end
-                local i = y * W + x
-                local m = 2 * y * S + 2 * x
-                if bor(lb[m], lb[m + 1], lb[m + S], lb[m + S + 1]) ~= 0 then dx[i], dy[i] = 0, 0 else dx[i], dy[i] = fx, fy end
-            end
-        end
-    end
-    local function d2(a, b) for _ in next, NOJIT do end return tobit(U.imul(a, a) + U.imul(b, b)) end
-    local function cand(i, cx, cy) for _ in next, NOJIT do end
-        local ax, ay = get(i)
-        if d2(cx, cy) < d2(ax, ay) then dx[i] = cx; dy[i] = cy end
+    for x = x0, x1 - 1 do for _ in next, NOJIT do end
+        if y0 > 0 then outside((y0 - 1) * W + x) end
+        if y1 < Hh then outside(y1 * W + x) end
     end
     for y = y0, y1 - 1 do for _ in next, NOJIT do end
+        if x0 > 0 then outside(y * W + x0 - 1) end
+        if x1 < W then outside(y * W + x1) end
+        local m = 2 * y * S + 2 * x0
+        for i = y * W + x0, y * W + x1 - 1 do for _ in next, NOJIT do end
+            if bor(lb[m], lb[m + 1], lb[m + S], lb[m + S + 1]) ~= 0 then dx[i], dy[i], dd[i] = 0, 0, 0
+            else dx[i], dy[i], dd[i] = fx, fy, fd end
+            m = m + 2
+        end
+        tick()
+    end
+    -- candidate (cx, cy) for texel i, from a neighbour: kept when its int32 square is less
+    for y = y0, y1 - 1 do for _ in next, NOJIT do end
+        local row = y * W
         for x = x0, x1 - 1 do for _ in next, NOJIT do end
-            local i = y * W + x
-            if y > 0 then local a, b = get(i - W); cand(i, a, s16(b + 1)) end
-            if x > 0 then local a, b = get(i - 1); cand(i, s16(a + 1), b) end
-        end
-        for x = x1 - 2, x0, -1 do for _ in next, NOJIT do end local i = y * W + x; local a, b = get(i + 1); cand(i, s16(a - 1), b) end
-        if y % 8 == 0 then yield() end
-    end
-    for y = y1 - 1, y0, -1 do for _ in next, NOJIT do end
-        for x = x1 - 1, x0, -1 do for _ in next, NOJIT do end
-            local i = y * W + x
-            if y < Hh - 1 then local a, b = get(i + W); cand(i, a, s16(b - 1)) end
-            if x < W - 1 then local a, b = get(i + 1); cand(i, s16(a - 1), b) end
-        end
-        for x = x0 + 1, x1 - 1 do for _ in next, NOJIT do end local i = y * W + x; local a, b = get(i - 1); cand(i, s16(a + 1), b) end
-        if y % 8 == 0 then yield() end
-    end
-    if inBox then
-        self:dirtyBlend(x0, y0, x1, y1)
-        for y = y0, y1 - 1 do for _ in next, NOJIT do end
-            for x = x0, x1 - 1 do for _ in next, NOJIT do end
-                local i = y * W + x
-                local s = tobit(U.imul(dx[i], dx[i]) + U.imul(dy[i], dy[i]))
-                if s < 0 then bl[i] = 0 / 0 else bl[i] = r(sqrt(s)) end
+            local i = row + x
+            local bd = dd[i]
+            if y > 0 then
+                local j = i - W
+                local cx, cy = dx[j], dy[j] + 1
+                if cy == 32768 then cy = -32768 end
+                local d = cx * cx + cy * cy
+                if d >= 2147483648 then d = d - 4294967296 end
+                if d < bd then bd = d; dx[i], dy[i], dd[i] = cx, cy, d end
+            end
+            if x > 0 then
+                local j = i - 1
+                local cx, cy = dx[j] + 1, dy[j]
+                if cx == 32768 then cx = -32768 end
+                local d = cx * cx + cy * cy
+                if d >= 2147483648 then d = d - 4294967296 end
+                if d < bd then dx[i], dy[i], dd[i] = cx, cy, d end
             end
         end
+        for i = row + x1 - 2, row + x0, -1 do for _ in next, NOJIT do end
+            local j = i + 1
+            local cx, cy = dx[j] - 1, dy[j]
+            if cx == -32769 then cx = 32767 end
+            local d = cx * cx + cy * cy
+            if d >= 2147483648 then d = d - 4294967296 end
+            if d < dd[i] then dx[i], dy[i], dd[i] = cx, cy, d end
+        end
+        tick()
+    end
+    for y = y1 - 1, y0, -1 do for _ in next, NOJIT do end
+        local row = y * W
+        for x = x1 - 1, x0, -1 do for _ in next, NOJIT do end
+            local i = row + x
+            local bd = dd[i]
+            if y < Hh - 1 then
+                local j = i + W
+                local cx, cy = dx[j], dy[j] - 1
+                if cy == -32769 then cy = 32767 end
+                local d = cx * cx + cy * cy
+                if d >= 2147483648 then d = d - 4294967296 end
+                if d < bd then bd = d; dx[i], dy[i], dd[i] = cx, cy, d end
+            end
+            if x < W - 1 then
+                local j = i + 1
+                local cx, cy = dx[j] - 1, dy[j]
+                if cx == -32769 then cx = 32767 end
+                local d = cx * cx + cy * cy
+                if d >= 2147483648 then d = d - 4294967296 end
+                if d < bd then dx[i], dy[i], dd[i] = cx, cy, d end
+            end
+        end
+        for i = row + x0 + 1, row + x1 - 1 do for _ in next, NOJIT do end
+            local j = i - 1
+            local cx, cy = dx[j] + 1, dy[j]
+            if cx == 32768 then cx = -32768 end
+            local d = cx * cx + cy * cy
+            if d >= 2147483648 then d = d - 4294967296 end
+            if d < dd[i] then dx[i], dy[i], dd[i] = cx, cy, d end
+        end
+        tick()
+    end
+    self:dirtyBlend(x0, y0, x1, y1)
+    local last, root
+    for y = y0, y1 - 1 do for _ in next, NOJIT do end
+        for i = y * W + x0, y * W + x1 - 1 do for _ in next, NOJIT do end
+            local v = dd[i]
+            if v ~= last then
+                last = v
+                if v < 0 then root = 0 / 0 else root = r(sqrt(v)) end
+            end
+            bl[i] = root
+        end
+        tick()
     end
 end
 local function kernel(rad) for _ in next, NOJIT do end                                 -- 0x7B64D0
@@ -549,11 +715,12 @@ function Raster:dilate(Kr, box) for _ in next, NOJIT do end                     
                 local lin = y * S + x
                 if lb[lin] ~= 0 then for _, o in ipairs(uniq) do for _ in next, NOJIT do end sb[lin + o] = 1 end end
             end
-            if y % 16 == 0 then yield() end
+            tick()
         end
         for y = y0, y1 - 1 do for _ in next, NOJIT do end
             local a, b = y * S + rshift(x0, 5) * 32, y * S + (rshift(x1, 5) + 1) * 32
             for i = a, b - 1 do for _ in next, NOJIT do end sb[i] = band(sb[i], fb[i]) end
+            tick()
         end
     else
         for y = y0, y1 - 1 do for _ in next, NOJIT do end
@@ -566,7 +733,7 @@ function Raster:dilate(Kr, box) for _ in next, NOJIT do end                     
                     end
                 end
             end
-            if y % 16 == 0 then yield() end
+            tick()
         end
     end
 end
@@ -675,10 +842,23 @@ local function matMul(T, Fm) for _ in next, NOJIT do end                        
 end
 
 -- ---------------------------------------------------------------- the library
--- lib.dat -> {consts, fit_table, vinyls, dat, base}; a shape's points read from the payload when first used
+-- lib.dat -> {consts, fit_table, dat, base, node(name)}; a vinyl's node is decoded and a shape's points are read
+-- from the payload when first used
 function M.library(dat) for _ in next, NOJIT do end
     local head, base = U.head(dat)
-    return { consts = head.consts, fit_table = head.fit_table, vinyls = head.vinyls, dat = dat, base = base }
+    local lib = { consts = head.consts, fit_table = head.fit_table, dat = dat, base = base }
+    local nodes, index, whole = {}, head.index, head.vinyls
+    function lib:node(name) for _ in next, NOJIT do end
+        if whole then return U.key(whole, name) end         -- (an older lib.dat: every node in the head)
+        local n = nodes[name]
+        if n then return n end
+        local e = U.key(index, name)
+        if not e then return nil end
+        n = json.decode(string.sub(dat, base + e[1] + 1, base + e[1] + e[2]), true)
+        nodes[name] = n
+        return n
+    end
+    return lib
 end
 local function shapePoints(lib, sh) for _ in next, NOJIT do end
     if sh.P then return sh.P end
@@ -687,7 +867,7 @@ local function shapePoints(lib, sh) for _ in next, NOJIT do end
         local a, b = byte(dat, p + 1, p + 2)
         P[i] = a + b * 256
         p = p + 2
-        if i % 4096 == 0 then yield() end
+        if i % 1024 == 0 then tick() end
     end
     sh.P = P
     return P
@@ -699,30 +879,67 @@ end
 local Compositor = {}
 Compositor.__index = Compositor
 M.Compositor = Compositor
+local serial = 0
 function Compositor.new(lib, carMeta) for _ in next, NOJIT do end
     K = lib.consts
-    local self = setmetatable({ lib = lib, car = carMeta, vparts = {}, cparts = {}, lowerHash = nil, lower = nil }, Compositor)
+    serial = serial + 1
+    local self = setmetatable({ lib = lib, car = carMeta, vparts = {}, cparts = {}, id = serial }, Compositor)
     for _, v in ipairs(carMeta.vinyls) do for _ in next, NOJIT do end self.vparts[v.part] = v end
     for _, v in ipairs(carMeta.colours) do for _ in next, NOJIT do end self.cparts[v.part] = v end
     return self
 end
--- the masks and blend buffer for w x h (kept until release)
+
+-- the big tables, made once per size and shared by every Compositor (one job runs at a time)
+local WS, BUFS = {}, {}
+-- the masks and blend buffer for w x h
 function Compositor:workspace(w, h) for _ in next, NOJIT do end
-    local ws = self.ws
-    if ws and ws.w == w and ws.h == h then return ws end
-    ws = { w = w, h = h, fill = Mask.new(2 * w, 2 * h) }
-    yield()
-    ws.line = Mask.new(2 * w, 2 * h)
-    yield()
-    ws.stroke = Mask.new(2 * w, 2 * h)
-    yield()
-    local bl = {}
-    for i = 0, w * h - 1 do for _ in next, NOJIT do end bl[i] = 0 end
-    ws.blend = bl
-    self.ws = ws
+    local key = w .. "x" .. h
+    local ws = WS[key]
+    if not ws then
+        ws = { w = w, h = h, fill = Mask.new(2 * w, 2 * h), line = Mask.new(2 * w, 2 * h), stroke = Mask.new(2 * w, 2 * h), blend = {} }
+        WS[key] = ws
+    end
+    for _, m in ipairs({ ws.fill, ws.line, ws.stroke }) do for _ in next, NOJIT do end make(m, m.bits, m.h * m.S + 64) end
+    make(ws, ws.blend, w * h)
     return ws
 end
-function Compositor:release() for _ in next, NOJIT do end self.ws = nil; self.lower = nil; self.lowerHash = nil end
+-- a canvas buffer: px; tiles = written since it last matched `base`; used = may be non-zero; rows = tile rows changed
+-- since the PNG writer last read them (png = its band cache)
+local function bufOf(name, w, h) for _ in next, NOJIT do end
+    local key = name .. w .. "x" .. h
+    local b = BUFS[key]
+    if b then return b end
+    local tw, th = rshift(w + 31, 5), rshift(h + 31, 5)
+    b = { px = {}, w = w, h = h, tw = tw, used = {}, tiles = {}, rows = {}, png = {} }
+    for k = 0, tw * th - 1 do for _ in next, NOJIT do end b.used[k] = true end          -- (nothing there yet: the first restore writes it all)
+    BUFS[key] = b
+    return b
+end
+-- b = src's pixels (src nil: zeros), named `base`; only the tiles that can differ are written
+local function restore(b, src, base) for _ in next, NOJIT do end
+    local set = b.tiles
+    if b.base ~= base then
+        if src then for k in pairs(src.used) do for _ in next, NOJIT do end b.used[k] = true end end
+        set = b.used
+    end
+    b.base = nil                                            -- (cut off here: the next restore redoes every used tile)
+    local px, from, w, h, tw = b.px, src and src.px, b.w, b.h, b.tw
+    for k in pairs(set) do for _ in next, NOJIT do end
+        local ty = floor(k / tw)
+        local x0 = (k - ty * tw) * 32
+        local n = (min(w, x0 + 32) - x0) * 4
+        b.rows[ty] = true
+        for y = ty * 32, min(h, ty * 32 + 32) - 1 do for _ in next, NOJIT do end
+            local i0 = (y * w + x0) * 4
+            if from then for i = i0, i0 + n - 1 do for _ in next, NOJIT do end px[i] = from[i] end
+            else for i = i0, i0 + n - 1 do for _ in next, NOJIT do end px[i] = 0 end end
+        end
+        tick()
+    end
+    local used = {}
+    if src then for k in pairs(src.used) do for _ in next, NOJIT do end used[k] = true end end
+    b.used, b.tiles, b.base = used, {}, base
+end
 
 local function has(v) for _ in next, NOJIT do end return v ~= nil end
 -- 0x7D09D0(tex, w, h, ride, layer, param6 = 0, colour): returns a note on failure
@@ -750,7 +967,7 @@ function Compositor:setup(R, ride, layer) for _ in next, NOJIT do end
         end
     end
     R.mirror = band(rshift(ride.mirror, layer), 1) == 1
-    local node = U.key(self.lib.vinyls, vp.name)
+    local node = self.lib:node(vp.name)
     if not node then return "vinyl " .. vp.name .. " not in VINYLS.BIN" end
     local Fm = { 1.0, 0.0, 0.0, 1.0, 0.0, 0.0 }
     if self.lib.fit_table then
@@ -790,49 +1007,43 @@ local function lowerKey(ride) for _ in next, NOJIT do end
     t[#t + 1] = tostring(band(ride.mirror, lshift(1, ride.b7f9) - 1))
     return table.concat(t, ",")
 end
-local function zeros(n, t) for _ in next, NOJIT do end                                  -- t: a table kept from before (no growth / rehash)
-    t = t or {}
-    for i = 0, n - 1 do for _ in next, NOJIT do end t[i] = 0 end
-    return t
-end
 -- 0x7D1320 + 0x7DBA00 loop (call inside a coroutine). Returns canvas (0-based bytes B G R A, w*h*4) or nil, and a note.
+-- self.out is the canvas's buffer (for the PNG writer).
 function Compositor:run(ride, w, h) for _ in next, NOJIT do end
     K = self.lib.consts
     if has(ride.slot5d) or has(ride.slot5e) then return nil, "slot 0x5D/0x5E vinyl: compositor idle (0x7D1320 -> state 0)" end
     local n = has(ride.slot5f) and 1 or #ride.layers
     if n == 0 then return nil, "no layers: not composited (state 0)" end
     local ws = self:workspace(w, h)
-    local canvas = self.cbuf                                -- the canvas table is kept: the editor's LOWER copy fills it whole
-    if not (canvas and self.cbufN == w * h * 4) then canvas, self.cbuf, self.cbufN = {}, nil, w * h * 4; self.cbuf = canvas end
-    yield()
+    local out = bufOf("canvas", w, h)
+    self.out = out
     if not has(ride.b7fa) or ride.b7fa == 0 then
-        zeros(w * h * 4, canvas)                            -- state 2 / 3 fill: [0xB74D18] = 0
-        local R = Raster.new(canvas, w, h, ws)
+        restore(out, nil, "zero")                           -- state 2 / 3 fill: [0xB74D18] = 0
+        local R = Raster.new(out, w, h, ws)
         for k = 0, n - 1 do for _ in next, NOJIT do end
             local note = self:drawLayer(R, ride, k)
             if note then return nil, "layer " .. k .. ": " .. note .. " (0x7D09D0 fails, compositor stops)" end
         end
-        return canvas, "composited " .. n .. " layer(s)"
+        return out.px, "composited " .. n .. " layer(s)"
     end
     -- +0x7FA (editor): LOWER re-rendered unless its key matches
-    local k0, lh = ride.b7f9, lowerKey(ride)
-    if not (self.lower and self.lowerN == w * h * 4 and lh == self.lowerHash) then
-        self.lowerHash = nil                                -- (a run cut off while filling LOWER leaves it unkeyed)
-        self.lower = zeros(w * h * 4)                       -- state 3: fill LOWER
-        self.lowerN = w * h * 4
-        local RL = Raster.new(self.lower, w, h, ws)
+    local k0, key = ride.b7f9, self.id .. "|" .. lowerKey(ride)
+    local lower = bufOf("lower", w, h)
+    if lower.key ~= key then
+        lower.key = nil                                     -- (a run cut off while filling LOWER leaves it unkeyed)
+        restore(lower, nil, "zero")                         -- state 3: fill LOWER
+        local RL = Raster.new(lower, w, h, ws)
         for k = 0, k0 - 1 do for _ in next, NOJIT do end
             local note = self:drawLayer(RL, ride, k)
             if note then return nil, "layer " .. k .. ": " .. note end
         end
+        lower.key = key
     end
-    local Lw = self.lower
-    for i = 0, w * h * 4 - 1 do for _ in next, NOJIT do end canvas[i] = Lw[i] end      -- state 10: 0x7B24E0 LOWER -> CANVAS
-    self.lowerHash = lh
-    local R = Raster.new(canvas, w, h, ws)
+    restore(out, lower, key)                                -- state 10: 0x7B24E0 LOWER -> CANVAS
+    local R = Raster.new(out, w, h, ws)
     local note = self:drawLayer(R, ride, k0)
     if note then return nil, "layer " .. k0 .. ": " .. note end
-    return canvas, "editor: layers 0.." .. k0
+    return out.px, "editor: layers 0.." .. k0
 end
 
 -- ---------------------------------------------------------------- the FE record -> ride (0x4AE930)
