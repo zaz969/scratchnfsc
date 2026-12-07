@@ -93,36 +93,35 @@ local function groundW(posW) for _ in next, NOJIT do end
 end
 
 -- ------------------------------------------------------------------ downloads and local files (playbook 5.1)
--- The chip owner reads data/sf_filedata/nfsc/<file>; everyone else downloads CONFIG.BASE .. <file>.
-local function fetch(key, url, done) for _ in next, NOJIT do end
-    if state.fetching[key] or (state.failed[key] or 0) >= TRIES or not http.canRequest() then return end
-    if not hasPermission("http.get", url) then return end
-    state.fetching[key] = true
-    local ok = pcall(http.get, url, function(body, _, _, code) for _ in next, NOJIT do end
-        state.fetching[key] = nil
-        if code == 200 then done(body)
-        else state.failed[key] = (state.failed[key] or 0) + 1; say(key .. " didn't download: " .. tostring(code)) end
-    end, function(reason) for _ in next, NOJIT do end
-        state.fetching[key] = nil
-        state.failed[key] = (state.failed[key] or 0) + 1
-        say(key .. " didn't download: " .. tostring(reason))
-    end)
-    if not ok then state.fetching[key] = nil; state.failed[key] = TRIES end
-end
+-- The chip owner reads data/sf_filedata/nfsc/<file>; everyone else downloads CONFIG.BASE .. <file> through the scheduler
+-- (nfsc_dl.lua: packed chunks, every http slot busy, a temp-file cache; user 2026-12-06).
+local DL = require("nfsc_dl.lua")
+local dl = DL.new({ base = CONFIG.BASE, store = state.arrived, cache = function() for _ in next, NOJIT do end return me ~= owner() and hasPermission("file.writeTemp") end, say = say,
+    mayBig = U.mayBig, big = U.big, tries = TRIES, retryAfter = TRY_AFTER,
+    busy = function() for _ in next, NOJIT do end return state.snd ~= nil and (state.snd.pending or 0) > 0 end })
+state.dl = dl
 local DATA_DIR = (string.match(CONFIG.BASE, "/([^/]+)/$") or "") .. "/"   -- "data/" for .../nfsc/data/
 if DATA_DIR == "/" then DATA_DIR = "" end
-local function want(file_) for _ in next, NOJIT do end
-    local got = state.arrived[file_]
-    if got then return got end
+local function localFile(file_) for _ in next, NOJIT do end
     if me == owner() then
         -- data/sf_filedata/nfsc/<BASE's folder>/<file> (tools/sf_build.py --data), so a code version reads its own data;
         -- an unversioned copy in nfsc/ still works (this code reads every older layout)
-        local s = file.read("nfsc/" .. DATA_DIR .. file_) or file.read("nfsc/" .. file_)
-        if s then state.arrived[file_] = s; return s end
+        return file.read("nfsc/" .. DATA_DIR .. file_) or file.read("nfsc/" .. file_)
     end
-    fetch(file_, CONFIG.BASE .. file_, function(b) for _ in next, NOJIT do end state.arrived[file_] = b end)
-    if (state.failed[file_] or 0) >= TRIES then error(file_ .. " didn't load (put it in data/sf_filedata/nfsc/" .. DATA_DIR .. " or check CONFIG.BASE)") end
+end
+-- file_ -> its bytes, nil while it downloads; an error once it failed
+local function want(file_) for _ in next, NOJIT do end
+    local got = state.arrived[file_]
+    if got then return got end
+    local s = localFile(file_)
+    if s then state.arrived[file_] = s; return s end
+    if dl:get(file_, 0) == false then error(file_ .. " didn't load (put it in data/sf_filedata/nfsc/" .. DATA_DIR .. " or check CONFIG.BASE)") end
     return nil
+end
+-- start downloading a file nothing needs yet (prio 1: this car's set, 2: background)
+local function prefetch(file_, prio) for _ in next, NOJIT do end
+    if state.arrived[file_] or dl.ent[file_] or dl.failed[file_] or localFile(file_) then return end
+    dl:get(file_, prio)
 end
 
 -- ------------------------------------------------------------------ snapshots
@@ -1022,6 +1021,7 @@ end
 local REOPEN_WAIT = 60                                     -- s: how long a chosen car may take to load and reopen the menu
 hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     if not state.car or not state.origin then return end
+    dl:pump()
     if state.wantGen ~= state.gen then
         if loaded then
             unloadCar()
@@ -1031,6 +1031,15 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         state.car, state.gen = state.wantCar, state.wantGen
     end
     if not loaded then
+        -- everything this car needs starts downloading now, in parallel (the watchers' stagger below only spreads the decodes)
+        if state.pfGen ~= state.gen then
+            state.pfGen = state.gen
+            local c = state.car
+            prefetch(c .. ".json", 1); prefetch(c .. ".dat", 1); prefetch("parts/" .. c .. "/car.dat", 1)
+            prefetch("hud.dat", 1); prefetch("post/post.json", 1); prefetch("post/flares.png", 1); prefetch("post/vignette.png", 1)
+            prefetch("snd/common.json", 1); prefetch("cars.json", 2)
+            if state.driver == me or owning() then prefetch("menu.dat", 2) end
+        end
         if state.loadAfter and timer.realtime() < state.loadAfter then return end
         local pj = want(state.car .. ".json")
         local dat = want(state.car .. ".dat")
