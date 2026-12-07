@@ -960,7 +960,8 @@ function Compositor:workspace(w, h) for _ in next, NOJIT do end
         ws = { w = w, h = h, fill = Mask.new(2 * w, 2 * h), line = Mask.new(2 * w, 2 * h), stroke = Mask.new(2 * w, 2 * h), blend = {} }
         WS[key] = ws
     end
-    for _, m in ipairs({ ws.fill, ws.line, ws.stroke }) do for _ in next, NOJIT do end make(m, m.bits, m.h * m.S + 64) end
+    -- (exactly h * S slots, the last read is bits[h * S - 1]: a tail past 2^22 would double the table's array to 2^23)
+    for _, m in ipairs({ ws.fill, ws.line, ws.stroke }) do for _ in next, NOJIT do end make(m, m.bits, m.h * m.S) end
     make(ws, ws.blend, w * h)
     return ws
 end

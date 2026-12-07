@@ -558,6 +558,7 @@ local function closeMenu() for _ in next, NOJIT do end
     end
 end
 -- the jobs: one a frame while the CPU allows, at least one every JOB_WAIT s
+local RAM_LOAD, RAM_WAIT = 0.7, 30                         -- the car loads below this share of the RAM limit, or after this many s
 local JOB_WAIT = 0.5
 local JOB_STARVE = 5                                       -- s: a job that never got room goes ahead only with headroom
 local function carBusy() for _ in next, NOJIT do end
@@ -1336,6 +1337,20 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
             if state.driver == me or owning() then prefetch("menu.dat", 2); prefetch("cars.json", 2) end
         end
         if state.loadAfter and timer.realtime() < state.loadAfter then return end
+        -- GMod's whole Lua heap near Starfall's RAM limit (sf_ram_max_cl, at most 95% of 1.2 GB on 32-bit): its CPU check
+        -- then runs a GC step inside our hooks at every check, on our CPU time. A respawned chip waits (up to RAM_WAIT s)
+        -- for the last instance's garbage to go before it loads
+        if ramUsed and ramMax then
+            local limit = math.min(ramMax(), 1140000)
+            state.ramWait = state.ramWait or timer.realtime()
+            if ramUsed() > RAM_LOAD * limit and timer.realtime() - state.ramWait < RAM_WAIT then
+                if not state.ramSaid then
+                    state.ramSaid = true
+                    say(string.format("waiting for Lua memory to free up (%d of %d MB) before loading", math.floor(ramUsed() / 1024), math.floor(limit / 1024)))
+                end
+                return
+            end
+        end
         local pj = want(state.car .. ".json")
         local dat = want(state.car .. ".dat")
         if not (pj and dat) then return end
@@ -1396,6 +1411,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         elseif changed then state.info = drawInfo(); state.bodyWork = true end
     end
     -- the layered vinyl compositor's job (nfsc_parts.lua tick: a slice of it while the CPU allows)
+    if state.parts then state.parts.menuOpen = state.menu ~= nil end   -- (closed: the compositor's buffers go at once)
     if state.parts and (state.parts.vjob or state.parts.vHeld or state.parts.vForce or state.parts.vBufs or (state.parts.vPatches or 0) > 0) then
         local tv = timer.systime()
         local okv, err = pcall(state.parts.tick, state.parts, load)

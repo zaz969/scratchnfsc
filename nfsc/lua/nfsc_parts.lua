@@ -403,7 +403,7 @@ function M:tick(load) for _ in next, NOJIT do end
     if not co and not self.vHeld then
         if self.vForce and self.vLastL then self.vForce = nil; self.vSer = nil; startVinyl(self, self.vLastL, true)
         elseif (self.vPatches or 0) > 0 and timer.systime() - (self.vApplied or 0) >= VIDLE then self.vPatches = 0; vinylWhole(self)
-        elseif self.vBufs and (self.vPatches or 0) == 0 and timer.systime() - (self.vApplied or 0) >= VRELEASE then
+        elseif self.vBufs and (self.vPatches or 0) == 0 and (not self.menuOpen or timer.systime() - (self.vApplied or 0) >= VRELEASE) then
             -- (the canvas goes with them: the next step makes a whole picture)
             self.vBufs, self.vSer = nil, nil
             VINYL.release()
