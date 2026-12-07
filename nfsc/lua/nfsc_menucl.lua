@@ -300,6 +300,10 @@ function M:wheel(d) for _ in next, NOJIT do end self.wheelAcc = self.wheelAcc + 
 -- between the last two FE frames, so it moves smoothly at any rate.
 local FE_RATES = { { 0.5, 1 / 60 }, { 0.65, 1 / 30 }, { 0.8, 1 / 20 } }
 local FE_SLOW, FE_MAX_DT = 1 / 10, 0.1
+-- CHIP DEVIATION (cost): while a previewed look is being applied (parts loading, the body's sets building or painting,
+-- the vinyl compositing) the FE frame runs at most PREVIEW_STEP and the prefetch waits, so the car's rebuild gets the
+-- CPU the menu would otherwise take and the preview shows while the menu is open
+local PREVIEW_STEP = 1 / 10
 local PREFETCH_EVERY, PREFETCH_LOAD, PREFETCH_BYTES = 0, 0.45, 64 * 1024   -- a frame, under this load, per frame
 local function feStep(load) for _ in next, NOJIT do end
     for _, r in ipairs(FE_RATES) do for _ in next, NOJIT do end if load < r[1] then return r[2] end end
@@ -310,7 +314,9 @@ function M:frame(dt, load) for _ in next, NOJIT do end
     load = load or 0
     self:readKeys()
     self.acc = (self.acc or 0) + dt
+    local busy = self.ctx.previewBusy and self.ctx.previewBusy()
     local step = feStep(load)
+    if busy and step < PREVIEW_STEP then step = PREVIEW_STEP end
     if self.acc >= step then
         local fdt = math.min(self.acc, FE_MAX_DT)
         self.acc = 0
@@ -333,7 +339,7 @@ function M:frame(dt, load) for _ in next, NOJIT do end
         self.showRec = nil
         print("NFSCDBG preview handed over")   -- NFSCDBG (temporary)
         if self.ctx.show then self.ctx.show(rec, edit) end
-    elseif load < PREFETCH_LOAD and now - (self.prefetchAt or 0) >= PREFETCH_EVERY then
+    elseif not busy and load < PREFETCH_LOAD and now - (self.prefetchAt or 0) >= PREFETCH_EVERY then
         self.prefetchAt = now
         if not (self.S.spareStep and self.S.spareStep()) then self:prefetch() end
     end

@@ -610,6 +610,7 @@ local function openMenu(load) for _ in next, NOJIT do end
     local ctx = { dat = dat, body = state.body.body, phys = state.stockPhys, carName = state.car, record = state.record,
         show = function(rec, edit) for _ in next, NOJIT do end applyLook(menuMod().lookOf(rec, edit), true) end,
         sculptState = function() for _ in next, NOJIT do end return state.parts and state.parts:sculptState() end,
+        previewBusy = function() for _ in next, NOJIT do end return state.bodyWork or (state.parts and (state.parts.pending or state.parts.vjob)) and true or false end,
         presetLayers = VM and VM.preset_layers or nil,
         feSounds = soundOK() and state.snd:feMap() or nil, onSound = function(i) for _ in next, NOJIT do end if soundOK() then state.snd:feSound(i) end end }
     if state.carList then
