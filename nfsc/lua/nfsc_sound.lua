@@ -75,6 +75,22 @@ function M:setCar(name, stock, car, levels, attrs) for _ in next, NOJIT do end
     self.attrs = attrs
     local ok, drv = pcall(D.CarSfx.new, { db = self.db, audiosystem = self.C.audiosystem, ftol = UT.ftol }, name, stock, car, levels, attrs)
     if not ok then self.ctx.say("no sound for " .. name .. ": " .. tostring(drv)); self.ok = false; return false end
+    -- the files only the last driver used (another car's engine / exhaust banks and gins) let go, here and in the
+    -- download store: they stayed for good, a few MB for every car driven this session
+    local old = self.drv
+    if old then
+        local keep = {}
+        for k = 1, 4 do for _ in next, NOJIT do end if drv.gins[k] then keep[drv.gins[k]] = true end end
+        for _, b in pairs(drv.banks) do for _ in next, NOJIT do end if b then keep[b] = true end end
+        local function drop(n) for _ in next, NOJIT do end
+            if n and not keep[n] and self.files[n] ~= nil then
+                self.files[n] = nil
+                if self.ctx.forget then self.ctx.forget("snd/" .. n .. ".dat") end
+            end
+        end
+        for k = 1, 4 do for _ in next, NOJIT do end drop(old.gins[k]) end
+        for _, b in pairs(old.banks) do for _ in next, NOJIT do end drop(b) end
+    end
     self.drv, self.carName, self.infoDone = drv, name, false
     self:stopCar()
     return true

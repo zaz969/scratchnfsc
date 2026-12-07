@@ -287,7 +287,8 @@ net.receive("nfsc_lights", function() for _ in next, NOJIT do end state.lightMod
 local function soundOK() for _ in next, NOJIT do end
     return hasPermission("bass.loadFile") and hasPermission("file.writeTemp")
 end
-state.snd = Sound.new({ want = function(f) for _ in next, NOJIT do end local ok, s = pcall(want, f); if ok then return s end return nil end, say = say })
+state.snd = Sound.new({ want = function(f) for _ in next, NOJIT do end local ok, s = pcall(want, f); if ok then return s end return nil end, say = say,
+    forget = function(f) for _ in next, NOJIT do end state.arrived[f] = nil end })
 -- flares and vignette (nfsc_post.lua): materials only (PORT_EXCEPTIONS 21 / 30)
 state.post = Post.new({ want = function(f) for _ in next, NOJIT do end local ok, s = pcall(want, f); if ok then return s end return nil end, units = UNITS })
 local function levelsOf() for _ in next, NOJIT do end
@@ -1279,6 +1280,7 @@ local function unloadCar() for _ in next, NOJIT do end
     state.lightMode = 0
     state.poseCur, state.posePrev, state.camCur, state.camPrev = nil, nil, nil, nil
     state.bodyWork, state.partsSaid, state.far = false, nil, false
+    state.ramWait, state.ramSaid = nil, nil                -- (the next car waits for the old one's garbage too)
     view = nil
     state.placeNew = true
     loaded = false
