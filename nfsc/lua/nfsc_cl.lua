@@ -24,33 +24,8 @@ local Parts = require("nfsc_parts.lua")
 -- (menu + FE engine + screens, ~400 KB of Lua to compile) and the HUD. Everyone shares the small look module.
 local Look = require("nfsc_look.lua")
 local HudCl, Menu = nil, nil
--- CONFIG.TRACE: the modules are wrapped once the car is first built and settled (the tracer's cost on top of the load
--- would pass the quota); modules loaded before then wait in traceLater
-local traceLater, traceReady = {}, false
-local function traceMods(m) for _ in next, NOJIT do end
-    if not CONFIG.TRACE then return end
-    if traceReady then U.trace(m) else traceLater[#traceLater + 1] = m end
-end
-local function traceStart() for _ in next, NOJIT do end
-    if traceReady or not CONFIG.TRACE then return end
-    traceReady = true
-    for _, m in ipairs(traceLater) do for _ in next, NOJIT do end U.trace(m) end
-    traceLater = {}
-end
-local function hudMod() for _ in next, NOJIT do end
-    if not HudCl then
-        HudCl = require("nfsc_hudcl.lua")
-        traceMods({ HudCl = HudCl, HUD = require("nfsc_hud.lua"), FE = require("nfsc_fengine.lua") })
-    end
-    return HudCl
-end
-local function menuMod() for _ in next, NOJIT do end
-    if not Menu then
-        Menu = require("nfsc_menucl.lua")
-        traceMods({ Menu = Menu, FE = require("nfsc_fengine.lua"), FP = require("nfsc_feparts.lua"), SC = require("nfsc_fescreens.lua") })
-    end
-    return Menu
-end
+local function hudMod() for _ in next, NOJIT do end if not HudCl then HudCl = require("nfsc_hudcl.lua") end return HudCl end
+local function menuMod() for _ in next, NOJIT do end if not Menu then Menu = require("nfsc_menucl.lua") end return Menu end
 local CUST = require("nfsc_custom.lua")
 local Sound = require("nfsc_sound.lua")
 local PERF = require("nfsc_perf.lua")
@@ -125,8 +100,6 @@ end
 -- The chip owner reads data/sf_filedata/nfsc/<file>; everyone else downloads CONFIG.BASE .. <file> through the scheduler
 -- (nfsc_dl.lua: packed chunks, every http slot busy, a temp-file cache; user 2026-12-06).
 local DL = require("nfsc_dl.lua")
-traceMods({ NFSC = NFSC, CAM = CAM, R = R, DR = DR, Body = Body, Parts = Parts, Look = Look, CUST = CUST, Sound = Sound,
-    PERF = PERF, Post = Post, PX = PX, DL = DL })
 local dl = DL.new({ base = CONFIG.BASE, store = state.arrived, cache = function() for _ in next, NOJIT do end return me ~= owner() and hasPermission("file.writeTemp") end, say = say,
     mayBig = U.mayBig, big = U.big, tries = TRIES, retryAfter = TRY_AFTER,
     busy = function() for _ in next, NOJIT do end return state.snd ~= nil and (state.snd.pending or 0) > 0 end })
@@ -1428,19 +1401,6 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         local okv, err = pcall(state.parts.tick, state.parts, load)
         U.span("vinyl", tv)
         if not okv then say("the vinyl compositor stopped: " .. tostring(err)); state.parts.vjob, state.parts.vnext = nil, nil end
-    end
-    if not traceReady and CONFIG.TRACE then
-        -- (the car, its parts and jobs all done, then 8 s more: the load's work is over)
-        local quiet = state.body and state.body.settled and #state.jobs == 0 and state.parts and not state.parts.pending
-            and not state.parts.vjob and not (state.snd and (state.snd.pending or 0) > 0)
-        if not quiet then state.traceQuiet = nil
-        else
-            state.traceQuiet = state.traceQuiet or timer.realtime()
-            if timer.realtime() - state.traceQuiet >= 8 then
-                traceStart()
-                if player() == owner() then print("nfsc trace: started (the CPU lines name the functions from now on)") end
-            end
-        end
     end
     -- a new picture or patch (or a repaint due) needs the body's think, also at rest
     local b = state.body
