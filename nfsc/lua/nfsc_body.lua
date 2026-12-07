@@ -26,6 +26,7 @@ local band, rshift = bit.band, bit.rshift
 
 local PAGE = 1024                 -- a render target's size (Starfall: always 1024 x 1024)
 local GUTTER = 4                  -- texels of each piece's edge drawn out round it (mips don't bleed)
+local REPAINT_AFTER = 1             -- s: a sheet younger than this at a paint gets the pages painted again (offscreen)
 local MAX_PAGES = 10               -- atlas pages = render targets (20 per owner); a repaint is done in one hook call, in place
 local MAX_VERTS = 65535 - 65535 % 3
 local HOLO_MODEL = "models/hunter/blocks/cube025x025x025.mdl"
@@ -368,6 +369,7 @@ function Body:sheet(i) for _ in next, NOJIT do end
     local path = (not info.name and file.existsTemp(name)) or file.writeTemp(name, png())
     local image = material.createFromImage(path, "smooth")
     S = { path = path, image = image, w = info.w, h = info.h, warm = false }
+    self.freshUntil = timer.realtime() + REPAINT_AFTER     -- (offscreen: a paint before then is done again after it)
     self.sheets[i] = S
     return S
 end
@@ -411,8 +413,16 @@ end
 
 -- ------------------------------------------------------------------ painting (renderoffscreen hook)
 -- Warm one frame (the first draw of a new image comes out empty while Source uploads it), paint the next (5.5).
+-- A sheet made less than REPAINT_AFTER s before a paint may still not be uploaded (a part's sheets, made by the rebuild
+-- of a G-menu preview under load): its pieces could come out empty, so the pages are painted again once that time is up.
 function Body:offscreen() for _ in next, NOJIT do end
-    if self.dead or not self.dirty then return end
+    if self.dead then return end
+    if not self.dirty then
+        if not self.repaintAt or timer.realtime() < self.repaintAt then return end
+        self.repaintAt = nil
+        self.dirty, self.allDirty = true, true
+        print("NFSCDBG body repaint for fresh sheets")   -- NFSCDBG (temporary)
+    end
     self:copyMaterial()
     local buf = 1
     if not self.warmed then
@@ -452,6 +462,8 @@ function Body:offscreen() for _ in next, NOJIT do end
     end
     self.dirty, self.warmed = false, false
     self.painted = true
+    local now = timer.realtime()
+    self.repaintAt = (self.freshUntil or 0) > now and self.freshUntil or nil
 end
 
 function Body:target(buf, page) for _ in next, NOJIT do end
