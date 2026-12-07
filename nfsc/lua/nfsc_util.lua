@@ -196,8 +196,8 @@ function U.mayBig(kind, units) for _ in next, NOJIT do end
     return n > 120                                         -- (never starve: after 120 refusals go ahead)
 end
 -- ------------------------------------------------------------------ the guard and the CPU report
--- hot: the average is close to the quota, so everything that can wait does. The report (the chip owner's console) names
--- where the time went whenever the average passes REPORT_AT, and any single call longer than SLOW.
+-- hot: the average is close to the quota, so everything that can wait does. With CONFIG.TRACE the report (the chip
+-- owner's console) names where the time went whenever the average passes REPORT_AT, and any single call longer than SLOW.
 local HOT, REPORT_AT, SLOW, WINDOW = 0.88, 0.8, 0.04, 1
 function U.hot() for _ in next, NOJIT do end return cpuTotalAverage() > HOT * cpuMax() end
 local spent, since, said = {}, 0, 0
@@ -257,20 +257,22 @@ local function topOf(acc, n) for _ in next, NOJIT do end
     for i = 1, math.min(#list, n) do for _ in next, NOJIT do end t[i] = string.format("%s %.0f", list[i][1], list[i][2] * 1000) end
     return table.concat(t, ", ")
 end
-local hinted = false
+-- (the console lines only with CONFIG.TRACE: printing them costs CPU of its own)
 function U.span(tag, t0) for _ in next, NOJIT do end
     local d = timer.systime() - t0
     spent[tag] = (spent[tag] or 0) + d
+    if not trOn then return end
     if d > SLOW and player() == owner() then
-        local extra = ""
-        if trOn then extra = " [" .. topOf(trSpan, 6) .. "]"
-        elseif not hinted then hinted = true; extra = " (TRACE = true in the chip's CONFIG names the functions)" end
-        print(string.format("nfsc cpu: %s took %.0f ms in one go%s", tag, d * 1000, extra))
+        print(string.format("nfsc cpu: %s took %.0f ms in one go [%s]", tag, d * 1000, topOf(trSpan, 6)))
     end
-    if trOn then trSpan = {}; trN = 0 end
+    trSpan = {}; trN = 0
 end
 function U.report() for _ in next, NOJIT do end
     local now = timer.systime()
+    if not trOn then
+        if now - since >= WINDOW then spent, since = {}, now end
+        return
+    end
     local load = cpuTotalAverage() / cpuMax()
     if load > REPORT_AT and now - said >= 0.5 and player() == owner() then
         said = now
