@@ -110,11 +110,65 @@ function Body:imageTexture(hash, png, w, h) for _ in next, NOJIT do end
     self.texOwn = self.texOwn or {}
     if self.texOwn[hash] == nil then self.texOwn[hash] = U.key(T, hash) or false end
     local own = self.texOwn[hash]
+    local was = U.key(T, hash)
+    if was and was.kid == "img" then                       -- the picture it replaces (and its patches): temp files freed later
+        self.dropQ = self.dropQ or {}
+        self.dropQ[#self.dropQ + 1] = was.sheet
+        for _, pt in ipairs(was.patches or {}) do for _ in next, NOJIT do end self.dropQ[#self.dropQ + 1] = pt.sheet end
+    end
     if not png then T[hash] = own or nil; return end
     local S = self.head.sheets
     self.images = (self.images or 0) + 1
     S[#S + 1] = { png = png, w = w, h = h, name = string.format("nfsc_%s_img%d_%d.png", self.tag, self.images, floor(timer.systime() * 1000) % 100000000) }
     T[hash] = { sheet = #S - 1, x = 0, y = 0, w = w, h = h, state = own and own.state or nil, direct = false, kid = "img" }
+end
+-- the pictures replaced (imageTexture) once nothing paints from them: their temp files deleted, never made again (the
+-- engine keeps a material per path, but the 256 temp files per player would fill up while the vinyl editor runs)
+function Body:dropPictures() for _ in next, NOJIT do end
+    local used = {}
+    for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
+        local t = sp.t
+        if t then
+            used[t.sheet] = true
+            if t.patches then for _, pt in ipairs(t.patches) do for _ in next, NOJIT do end used[pt.sheet] = true end end
+        end
+    end
+    local keep = {}
+    for _, i in ipairs(self.dropQ) do for _ in next, NOJIT do end
+        local info = self.head.sheets[i + 1]
+        if used[i] then keep[#keep + 1] = i
+        elseif info and not info.gone then
+            info.gone, info.png = true, nil
+            local S = self.sheets[i]
+            self.sheets[i] = nil
+            if S and info.name and file.deleteTemp then pcall(file.deleteTemp, info.name) end
+        end
+    end
+    self.dropQ = #keep > 0 and keep or nil
+end
+-- a box of the picture `hash` (made by imageTexture) changed: png = its w x h texels at x, y, painted over the picture
+-- where its pieces sit (only that rect of their page is painted again). false when a piece can't take it (a material
+-- of its own, or the picture scaled on the page): then the caller makes a whole picture
+function Body:imagePatch(hash, png, x, y, w, h) for _ in next, NOJIT do end
+    local t = U.key(self.head.tex, hash)
+    if not t or t.kid ~= "img" then return false end
+    for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
+        if sp.t == t and (sp.direct or sp.w ~= t.w or sp.h ~= t.h) then return false end
+    end
+    local S = self.head.sheets
+    self.images = (self.images or 0) + 1
+    S[#S + 1] = { png = png, w = w, h = h, name = string.format("nfsc_%s_img%d_%d.png", self.tag, self.images, floor(timer.systime() * 1000) % 100000000) }
+    local pt = { sheet = #S - 1, x = x, y = y, w = w, h = h }
+    t.patches = t.patches or {}
+    t.patches[#t.patches + 1] = pt
+    for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
+        if sp.t == t and sp.page then
+            self.patchQ = self.patchQ or {}
+            self.patchQ[#self.patchQ + 1] = { sp = sp, pt = pt }
+            self.dirty = true
+        end
+    end
+    return true
 end
 -- the texture `hash` drawn from a source's texture `key` instead (the rim's DUMMY_WHEEL composite, 0x7C3E20 writing
 -- level 0 of the dest): keeps the dest's own render state; src = nil puts the body's own texture back
@@ -354,6 +408,7 @@ function Body:sheet(i) for _ in next, NOJIT do end
     local S = self.sheets[i]
     if S then return S end
     local info = self.head.sheets[i + 1]
+    if info.gone then return nil end                       -- (a freed picture: never made again)
     local src = info.src
     local name, png
     if info.png then
@@ -369,8 +424,8 @@ function Body:sheet(i) for _ in next, NOJIT do end
     end
     local path = (not info.name and file.existsTemp(name)) or file.writeTemp(name, png())
     local image = material.createFromImage(path, "smooth")
-    S = { path = path, image = image, w = info.w, h = info.h, warm = false }
-    self.freshUntil = timer.realtime() + REPAINT_AFTER     -- (offscreen: a paint before then is done again after it)
+    S = { path = path, image = image, w = info.w, h = info.h, warm = false, fresh = timer.realtime() + REPAINT_AFTER }
+    -- (offscreen: the pages painted from it before `fresh` are painted again after it)
     self.sheets[i] = S
     return S
 end
@@ -396,22 +451,14 @@ local function bind(self, S) for _ in next, NOJIT do end
 end
 
 -- the piece's texture (its sheet sub-rect) over x, y, w, h and its edges out into the gutter (UVHack, 5.6)
-local function cover(sp, S) for _ in next, NOJIT do end
-    local t = sp.t
-    local u0, v0 = t.x / S.w, t.y / S.h
-    local u1, v1 = (t.x + t.w) / S.w, (t.y + t.h) / S.h
-    local x, y, w, h, gx, gy = sp.x, sp.y, sp.w, sp.h, sp.gx, sp.gy
+-- (a patch: its rect at x, y with the gutter only on the sides it shares with the piece: gl, gr, gt, gb)
+local function coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1) for _ in next, NOJIT do end
     render.drawTexturedRectUVFast(x, y, w, h, u0, v0, u1, v1, true)
-    if gx > 0 then
-        render.drawTexturedRectUVFast(x - gx, y, gx, h, u0, v0, u0, v1, true)
-        render.drawTexturedRectUVFast(x + w, y, gx, h, u1, v0, u1, v1, true)
-    end
-    if gy > 0 then
-        render.drawTexturedRectUVFast(x - gx, y - gy, w + 2 * gx, gy, u0, v0, u1, v0, true)
-        render.drawTexturedRectUVFast(x - gx, y + h, w + 2 * gx, gy, u0, v1, u1, v1, true)
-    end
+    if gl > 0 then render.drawTexturedRectUVFast(x - gl, y, gl, h, u0, v0, u0, v1, true) end
+    if gr > 0 then render.drawTexturedRectUVFast(x + w, y, gr, h, u1, v0, u1, v1, true) end
+    if gt > 0 then render.drawTexturedRectUVFast(x - gl, y - gt, w + gl + gr, gt, u0, v0, u1, v0, true) end
+    if gb > 0 then render.drawTexturedRectUVFast(x - gl, y + h, w + gl + gr, gb, u0, v1, u1, v1, true) end
 end
-
 -- ------------------------------------------------------------------ painting (renderoffscreen hook)
 -- Warm one frame (the first draw of a new image comes out empty while Source uploads it), paint the next (5.5).
 -- A sheet made less than REPAINT_AFTER s before a paint may still not be uploaded (a part's sheets, made by the rebuild
@@ -420,50 +467,105 @@ function Body:offscreen() for _ in next, NOJIT do end
     if self.dead then return end
     if not self.dirty then
         if not self.repaintAt or timer.realtime() < self.repaintAt then return end
-        self.repaintAt = nil
-        self.dirty, self.allDirty = true, true
+        -- the pages painted from a sheet that was still fresh: painted again (only those)
+        local rp = self.repaintPages
+        self.repaintAt, self.repaintPages = nil, nil
+        self.dirty = true
+        if not self.allDirty then
+            self.dirtyPages = self.dirtyPages or {}
+            for p in pairs(rp or {}) do for _ in next, NOJIT do end self.dirtyPages[p] = true end
+        end
     end
     self:copyMaterial()
     local buf = 1
     if not self.warmed then
-        for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end
-            local S = self.sheets[i]
-            if not S then return end                       -- the build makes them (think)
-            if not S.warm then
-                local rt = self:target(buf, 1)
-                render.selectRenderTarget(rt)
-                bind(self, S)
-                render.setRGBA(255, 255, 255, 255)
-                render.drawTexturedRectFast(0, 0, 1, 1)
-                render.selectRenderTarget()
-                S.warm = true
+        local sheets, warmed = self.head.sheets, false
+        for i = 0, #sheets - 1 do for _ in next, NOJIT do end
+            if not sheets[i + 1].gone then
+                local S = self.sheets[i]
+                if not S then return end                   -- the build makes them (think)
+                if not S.warm then
+                    local rt = self:target(buf, 1)
+                    render.selectRenderTarget(rt)
+                    bind(self, S)
+                    render.setRGBA(255, 255, 255, 255)
+                    render.drawTexturedRectFast(0, 0, 1, 1)
+                    render.selectRenderTarget()
+                    S.warm, warmed = true, true
+                end
             end
         end
         self.warmed = true
-        return
+        if warmed then return end                          -- (painted next frame, once uploaded; else painted now)
     end
-    local only = not self.allDirty and self.dirtyPages or nil
+    local only = not self.allDirty and (self.dirtyPages or {}) or nil
+    local done, n = {}, 0
     for p = 1, self.pages do for _ in next, NOJIT do end
-        if not only or only[p] or not self.rt[buf][p] then
-            render.selectRenderTarget(self:target(buf, p))
-            render.clearRGBA(0, 0, 0, 0, true)
-            for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
-                if sp.page == p then self:paintPiece(sp) end
-            end
-            render.overrideBlend(false)
+        if not only or only[p] or not self.rt[buf][p] then done[p] = {}; n = n + 1 end
+    end
+    if n > 0 then
+        for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end                 -- (the pieces of the pages painted, in one pass)
+            local L = sp.page and done[sp.page]
+            if L then L[#L + 1] = sp end
         end
+        for p = 1, self.pages do for _ in next, NOJIT do end
+            local L = done[p]
+            if L then
+                render.selectRenderTarget(self:target(buf, p))
+                render.clearRGBA(0, 0, 0, 0, true)
+                for i = 1, #L do for _ in next, NOJIT do end self:paintPiece(L[i]) end
+                render.overrideBlend(false)
+            end
+        end
+    end
+    -- patches (Body:imagePatch) on the pages not painted whole: only their rects
+    local Q = self.patchQ
+    if Q then
+        local cur
+        for _, q in ipairs(Q) do for _ in next, NOJIT do end
+            local p = q.sp.page
+            if p and not done[p] and self.pieces[q.sp.key] == q.sp and self.rt[buf][p] then
+                if cur ~= p then render.selectRenderTarget(self.rt[buf][p]); cur = p end
+                self:paintPatch(q.sp, q.pt)
+            end
+        end
+        render.overrideBlend(false)
+        self.patchQ = nil
     end
     self.dirtyPages, self.allDirty = nil, false
     render.selectRenderTarget()
     self.rtLive = buf
+    -- the page materials take their render target (once: the targets keep their names)
+    local bound = self.matBound or {}
+    self.matBound = bound
     for key, m in pairs(self.mats) do for _ in next, NOJIT do end
-        local page = tonumber(string.match(key, "#(%d+)$"))
-        if page then m:setTextureRenderTarget("$basetexture", self.rt[buf][page]); m:recompute() end
+        local page = bound[key]
+        if page == nil then page = tonumber(string.match(key, "#(%d+)$")) or false; bound[key] = page end
+        if page and self.rt[buf][page] and bound[m] ~= self.rt[buf][page] then
+            m:setTextureRenderTarget("$basetexture", self.rt[buf][page]); m:recompute()
+            bound[m] = self.rt[buf][page]
+        end
     end
     self.dirty, self.warmed = false, false
     self.painted = true
-    local now = timer.realtime()
-    self.repaintAt = (self.freshUntil or 0) > now and self.freshUntil or nil
+    -- pages painted from a sheet made less than REPAINT_AFTER ago (maybe not uploaded yet): painted again after it
+    local now, at, rp = timer.realtime(), self.repaintAt or 0, self.repaintPages
+    for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
+        local p = sp.page
+        if p and (done[p] or (Q and not (rp and rp[p]))) then
+            local t = sp.t
+            local S = self.sheets[t.sheet]
+            local f = S and S.fresh or 0
+            if t.patches then
+                for _, pt in ipairs(t.patches) do for _ in next, NOJIT do end local P = self.sheets[pt.sheet]; if P and P.fresh > f then f = P.fresh end end
+            end
+            if f > now then
+                rp = rp or {}; rp[p] = true
+                if f > at then at = f end
+            end
+        end
+    end
+    self.repaintPages, self.repaintAt = rp, rp and at or nil
 end
 
 function Body:target(buf, page) for _ in next, NOJIT do end
@@ -476,37 +578,55 @@ function Body:target(buf, page) for _ in next, NOJIT do end
     return B[page]
 end
 
-function Body:paintPiece(sp) for _ in next, NOJIT do end
-    local S = self:sheet(sp.t.sheet)
-    local x, y, w, h, gx, gy = sp.x, sp.y, sp.w, sp.h, sp.gx, sp.gy
+-- the piece's colour rule over one rect of its texture: the sheet S's u0..u1, v0..v1 drawn at x, y, w, h (gutters gl gr gt gb)
+local function paintRect(self, sp, S, x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1) for _ in next, NOJIT do end
     local opaque = sp.kind == "solid"
     if sp.car then
         -- base = lerp(k v1, r1 t.rgb, t.a): the paint, then the texture over it by its own alpha
         render.overrideBlend(true, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
         render.setRGBA(sp.fill[1], sp.fill[2], sp.fill[3], opaque and 255 or 0)
-        render.drawRectFast(x - gx, y - gy, w + 2 * gx, h + 2 * gy)
+        render.drawRectFast(x - gl, y - gt, w + gl + gr, h + gt + gb)
         bind(self, S)
         render.overrideBlend(true, BLEND.SRC_ALPHA, BLEND.ONE_MINUS_SRC_ALPHA, BLENDFUNC.ADD, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD)
         render.setRGBA(sp.mul[1], sp.mul[2], sp.mul[3], 255)
-        cover(sp, S)
+        coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
         if not opaque then
             -- alpha = t.a v1.w, the colour kept
             render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
             render.setRGBA(255, 255, 255, sp.a)
-            cover(sp, S)
+            coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
         end
     else
         -- tex x colour (alpha x opacity)
         bind(self, S)
         render.overrideBlend(true, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
         render.setRGBA(sp.col[1], sp.col[2], sp.col[3], opaque and 255 or sp.a)
-        cover(sp, S)
+        coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
         if opaque then
             render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
             render.setRGBA(255, 255, 255, 255)
-            render.drawRectFast(x - gx, y - gy, w + 2 * gx, h + 2 * gy)
+            render.drawRectFast(x - gl, y - gt, w + gl + gr, h + gt + gb)
         end
     end
+end
+-- a patch of the piece's picture (Body:imagePatch) over its rect: the piece's gutter on the sides it shares
+function Body:paintPatch(sp, pt) for _ in next, NOJIT do end
+    local P = self:sheet(pt.sheet)
+    if not P then return end
+    local t = sp.t
+    local gl = pt.x == 0 and sp.gx or 0
+    local gr = pt.x + pt.w == t.w and sp.gx or 0
+    local gt = pt.y == 0 and sp.gy or 0
+    local gb = pt.y + pt.h == t.h and sp.gy or 0
+    paintRect(self, sp, P, sp.x + pt.x, sp.y + pt.y, pt.w, pt.h, gl, gr, gt, gb, 0, 0, 1, 1)
+end
+function Body:paintPiece(sp) for _ in next, NOJIT do end
+    local S = self:sheet(sp.t.sheet)
+    if not S then return end                               -- (a stale piece of a freed picture)
+    local t = sp.t
+    local gx, gy = sp.gx, sp.gy
+    paintRect(self, sp, S, sp.x, sp.y, sp.w, sp.h, gx, gx, gy, gy, t.x / S.w, t.y / S.h, (t.x + t.w) / S.w, (t.y + t.h) / S.h)
+    if t.patches then for _, pt in ipairs(t.patches) do for _ in next, NOJIT do end self:paintPatch(sp, pt) end end
 end
 
 -- ------------------------------------------------------------------ materials
@@ -756,8 +876,10 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
     local set = { groups = {}, moving = {}, holos = {} }
     for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end
         local sh = self.head.sheets[i + 1]
-        while not self.sheets[i] and not U.mayBig("image", sh.size or 100000) do for _ in next, NOJIT do end coroutine.yield() end
-        U.big("image", sh.size or 100000, self.sheet, self, i); coroutine.yield()
+        if not sh.gone then
+            while not self.sheets[i] and not U.mayBig("image", sh.size or 100000) do for _ in next, NOJIT do end coroutine.yield() end
+            U.big("image", sh.size or 100000, self.sheet, self, i); coroutine.yield()
+        end
     end   -- temp files written here, not in a render hook
     local Mi = invRigid(Md)
     local managed = {}
@@ -869,12 +991,16 @@ local freeSet                                              -- (below: a set's me
 -- pivot: the hologram standing at Md (the caller moves it); lights: pkt.lightsOn.
 function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
     if self.dead then return false end
-    if self.dirty and self.painted then                    -- a repaint with a new image (recolour): its sheet is made here
+    if self.dropQ and not self.dirty and not self.repaintAt and self.painted then self:dropPictures() end
+    if self.dirty and self.painted then                    -- a repaint with new images (recolour, patches): their sheets made here
+        local t0 = timer.systime()
         for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end
-            if not self.sheets[i] then
+            if not self.sheets[i] and not self.head.sheets[i + 1].gone then
                 local sh = self.head.sheets[i + 1]
-                if U.mayBig("image", sh.size or 100000) then U.big("image", sh.size or 100000, self.sheet, self, i) end
-                break
+                local size = sh.size or (sh.png and #sh.png) or 100000
+                if not U.mayBig("image", size) then break end
+                U.big("image", size, self.sheet, self, i)
+                if timer.systime() - t0 >= min(0.003, U.left()) then break end   -- (more next frame)
             end
         end
     end

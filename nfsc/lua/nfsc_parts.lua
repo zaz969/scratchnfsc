@@ -113,8 +113,35 @@ function M:part(stem) for _ in next, NOJIT do end
 end
 
 -- the record's look asked for (nfsc_menucl.lua lookOf: slots, sculpt values, paint entry 1); frame() applies it
+-- a, b the same look but for the layered vinyls (a vinyl editor step)
+local function sameButVinyl(a, b) for _ in next, NOJIT do end
+    if not a or not b or not a.slots or not b.slots then return false end
+    local sa, sb = a.slots, b.slots
+    for s = 0, 0x69 do for _ in next, NOJIT do end if sa[s] ~= sb[s] then return false end end
+    local p, q = a.paint1, b.paint1
+    if (p == nil) ~= (q == nil) then return false end
+    if p and (p.swatch ~= q.swatch or p.group ~= q.group or p.b4 ~= q.b4 or p.b5 ~= q.b5) then return false end
+    local x, y = a.sculpt, b.sculpt
+    if (x == nil) ~= (y == nil) then return false end
+    if x then
+        for r = 0, 20 do for _ in next, NOJIT do end
+            local u, v = x[r], y[r]
+            if (u == nil) ~= (v == nil) then return false end
+            if u then for z = 0, 10 do for _ in next, NOJIT do end if u[z] ~= v[z] then return false end end end
+        end
+    end
+    return true
+end
 function M:set(L) for _ in next, NOJIT do end
+    local was = self.wanted
     self.wanted = L
+    -- only the layers changed since the look last applied: straight to the compositor (no look pass: the parts, tables
+    -- and materials are as they were)
+    if not self.pending and was and self.applied == was and sameButVinyl(was, L) then
+        self.applied = L
+        self:vinylStep(L)
+        return
+    end
     self.pending = true
 end
 -- the car's vinyl file (vinyl/<car>.json: preset layers, generic list, skin tables): nil while it downloads, false
@@ -273,11 +300,14 @@ local function layerKey(L) for _ in next, NOJIT do end
     end
     return table.concat(t, ",")
 end
-local function startVinyl(self, L) for _ in next, NOJIT do end
+local VPATCH_MAX = 24                                       -- patches on one picture before a whole one is made again
+local VPATCH_MOST = 0.75                                    -- a step's boxes past this share of the canvas: a whole picture
+local VIDLE = 1                                             -- s after the last patch: the whole picture is made (temp files go)
+local function startVinyl(self, L, force) for _ in next, NOJIT do end
     local has = L.vinyl and #L.vinyl > 0
     if not has and not self.vinylState and not self.vjob then return end   -- (the page: no context yet, no layers)
     local key = layerKey(L)
-    if key == self.vinylKey then self.vnext = nil; return end
+    if key == self.vinylKey and not force then self.vnext = nil; return end
     -- a running job finishes (a held key still shows steps); the newest look follows it
     if self.vjob then self.vnext = L; return end
     local meta = jsonOf(self, "vinyl/" .. self.car .. ".json")
@@ -288,14 +318,47 @@ local function startVinyl(self, L) for _ in next, NOJIT do end
     if not self.vlib then self.vlib = VINYL.library(libSrc.dat) end
     if not self.comp then self.comp = VINYL.Compositor.new(self.vlib, meta) end
     local list, edit = L.vinyl or {}, L.edit
+    self.vLastL = L
     local job
     job = coroutine.create(function() for _ in next, NOJIT do end
         local ride = VINYL.rideFromRecord(list, meta, edit, self.vlib.consts)
         local canvas, note = nil, nil
+        local ser = VINYL.serial()
         if #ride.layers > 0 then canvas, note = self.comp:run(ride, SKIN, SKIN) end
         local out = canvas and self.comp.out
-        local png = out and PNG.encode(canvas, SKIN, SKIN, out.png, out.rows) or nil
-        self.vjobResult = { co = job, on = #ride.layers > 0, png = png, note = note, dest = meta.skin.dest, list = meta.skin.tables_with_layers }
+        local res = { co = job, ser = ser, on = #ride.layers > 0, note = note, dest = meta.skin.dest, list = meta.skin.tables_with_layers }
+        -- the picture shown is this stream's (self.vSer: the last run applied): only the boxes changed since go up
+        local since = self.vSer
+        local boxes = out and since and (self.vPatches or 0) < VPATCH_MAX and self.vinylState and self.vinylState.on
+            and self.vinylState.list == res.list and VINYL.changedBoxes(out, since, VPATCH_MOST)
+        if boxes then
+            res.patches = {}
+            for i, b in ipairs(boxes) do for _ in next, NOJIT do end
+                res.patches[i] = { png = PNG.encodeRect(canvas, SKIN, b.x, b.y, b.w, b.h), x = b.x, y = b.y, w = b.w, h = b.h }
+            end
+        else
+            res.png = out and PNG.encode(canvas, SKIN, SKIN, out.png, out.rows) or nil
+        end
+        self.vjobResult = res
+    end)
+    self.vjob = job
+end
+function M:vinylStep(L) for _ in next, NOJIT do end startVinyl(self, L) end
+-- the patched picture made whole again (VIDLE after the last patch): the canvas still holds the last run applied
+-- (no run since), so only the PNG is made; else the look runs again
+local function vinylWhole(self) for _ in next, NOJIT do end
+    local L = self.vLastL
+    if not L then return end
+    if VINYL.lastSerial() ~= self.vSer or not self.comp or not self.comp.out then
+        self.vSer = nil; startVinyl(self, L, true); return
+    end
+    local out, meta = self.comp.out, jsonOf(self, "vinyl/" .. self.car .. ".json")
+    if not meta then return end
+    local ser = self.vSer
+    local job
+    job = coroutine.create(function() for _ in next, NOJIT do end
+        local png = PNG.encode(out.px, SKIN, SKIN, out.png, out.rows)
+        self.vjobResult = { co = job, ser = ser, on = true, png = png, dest = meta.skin.dest, list = meta.skin.tables_with_layers }
     end)
     self.vjob = job
 end
@@ -303,21 +366,43 @@ end
 local VJOB_SLICE = 0.004
 local VJOB_DEBOUNCE = 0.15                                  -- one picture swap (a sheet upload) per this many seconds while keys are held
 local function vinylApply(self, res) for _ in next, NOJIT do end
+    if res.patches then
+        -- the changed boxes painted over the picture shown (no new whole picture, no repaint of the rest)
+        local ok = true
+        for _, p in ipairs(res.patches) do for _ in next, NOJIT do end ok = ok and self.body:imagePatch(res.dest, p.png, p.x, p.y, p.w, p.h) end
+        if ok then
+            self.vSer, self.vApplied = res.ser, timer.systime()
+            self.vPatches = (self.vPatches or 0) + #res.patches
+            return
+        end
+        -- (the picture can't take patches: a whole one is made)
+        self.vSer = nil
+        if self.vLastL and not self.vjob then startVinyl(self, self.vLastL, true) else self.vForce = true end
+        return
+    end
+    self.vSer = res.png and res.ser or nil
+    self.vPatches = 0
     -- the composite in place: ride +0x48's texture and the tables with / without layers
     if res.png then self.body:imageTexture(res.dest, res.png, SKIN, SKIN) else self.body:imageTexture(res.dest, nil) end
     local prev = self.vinylState
     self.vinylState = { on = res.on, list = res.list }
-    self.pending = true
     self.vApplied = timer.systime()
-    -- layers still on, only the picture changed: the body's pieces take the new texture, no rebuild
+    -- layers still on, only the picture changed: the body's pieces take the new texture, no rebuild (and the tables are
+    -- as they were: no look pass)
     if not (prev and prev.on and res.on and prev.list == res.list and self.body:recolour()) then
         self.vinylVer = (self.vinylVer or 0) + 1
+        self.pending = true
     end
 end
 function M:tick(load) for _ in next, NOJIT do end
     local held = self.vHeld                                -- a finished result waiting out the debounce
     if held and timer.systime() - (self.vApplied or -1) >= VJOB_DEBOUNCE then self.vHeld = nil; vinylApply(self, held) end
     local co = self.vjob
+    if not co and not self.vHeld then
+        if self.vForce and self.vLastL then self.vForce = nil; self.vSer = nil; startVinyl(self, self.vLastL, true)
+        elseif (self.vPatches or 0) > 0 and timer.systime() - (self.vApplied or 0) >= VIDLE then self.vPatches = 0; vinylWhole(self) end
+        co = self.vjob
+    end
     if not co then return end
     local slice = U.slice(VJOB_SLICE)
     if slice <= 0 or U.hot() then return end
@@ -490,6 +575,7 @@ function M:frame() for _ in next, NOJIT do end
     local ec = DR.ecRender(B, self.body.head.ec)
     if ec then DR.ecTables(B, ec) end
     self.pending = false
+    self.applied = L
     return changed or lookChanged
 end
 

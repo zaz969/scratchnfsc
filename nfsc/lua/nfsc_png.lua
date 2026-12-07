@@ -71,9 +71,9 @@ for L = 3, 258 do for _ in next, NOJIT do end
     MB[L], MN[L] = bor(v, lshift(DIST4, n)), n + 5
 end
 
--- rows y0 .. y1-1: one non-final fixed-Huffman block and an empty stored block (byte aligned), as an IDAT chunk;
--- returns the chunk and the rows' Adler-32 sums
-local function encodeBand(canvas, w, y0, y1) for _ in next, NOJIT do end
+-- rows y0 .. y1-1, columns x0 .. x0+w-1 of a canvas `stride` texels wide: one non-final fixed-Huffman block and an
+-- empty stored block (byte aligned), as an IDAT chunk; returns the chunk and the rows' Adler-32 sums
+local function encodeBand(canvas, stride, x0, w, y0, y1) for _ in next, NOJIT do end
     local out, ob, on = {}, {}, 0
     local acc, nb = 2, 3                                   -- BFINAL 0, BTYPE 01
     local a1, a2 = 1, 0                                    -- adler32 of the band's raw bytes
@@ -85,7 +85,7 @@ local function encodeBand(canvas, w, y0, y1) for _ in next, NOJIT do end
         while nb >= 8 do for _ in next, NOJIT do end on = on + 1; ob[on] = band(acc, 255); acc = rshift(acc, 8); nb = nb - 8 end
         a2 = (a2 + a1) % 65521
         local x = 0
-        local row = y * w * 4
+        local row = (y * stride + x0) * 4
         while x < w do for _ in next, NOJIT do end
             local o = row + x * 4
             local b, g, r, a = canvas[o], canvas[o + 1], canvas[o + 2], canvas[o + 3]
@@ -146,7 +146,7 @@ function M.encode(canvas, w, h, cache, dirty) for _ in next, NOJIT do end
         local c = cache[k]
         if not c or (dirty and dirty[k]) then
             cache[k] = nil
-            local data, a1, a2 = encodeBand(canvas, w, y0, y1)
+            local data, a1, a2 = encodeBand(canvas, w, 0, w, y0, y1)
             c = { data, a1, a2, (y1 - y0) * (4 * w + 1) }
             cache[k] = c
             if dirty then dirty[k] = nil end
@@ -157,6 +157,21 @@ function M.encode(canvas, w, h, cache, dirty) for _ in next, NOJIT do end
         A = (A + c[2] - 1) % 65521
     end
     parts[#parts + 1] = chunk("IDAT", "\3\0" .. be32((B * 65536 + A) % 4294967296))   -- the final (empty) block
+    parts[#parts + 1] = IEND
+    return concat(parts)
+end
+-- the w x h texels at x0, y0 of a canvas W texels wide as a PNG of their own (a vinyl step's changed box; no cache)
+function M.encodeRect(canvas, W, x0, y0, w, h) for _ in next, NOJIT do end
+    local parts = { "\137PNG\r\n\26\n", chunk("IHDR", be32(w) .. be32(h) .. char(8, 6, 0, 0, 0)), ZHEAD }
+    local A, B = 1, 0
+    for y = y0, y0 + h - 1, BAND do for _ in next, NOJIT do end
+        local y1 = math.min(y0 + h, y + BAND)
+        local data, a1, a2 = encodeBand(canvas, W, x0, w, y, y1)
+        parts[#parts + 1] = data
+        B = (B + a2 + (y1 - y) * (4 * w + 1) * (A - 1)) % 65521
+        A = (A + a1 - 1) % 65521
+    end
+    parts[#parts + 1] = chunk("IDAT", "\3\0" .. be32((B * 65536 + A) % 4294967296))
     parts[#parts + 1] = IEND
     return concat(parts)
 end

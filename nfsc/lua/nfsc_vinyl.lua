@@ -129,13 +129,69 @@ function Raster.new(buf, w, h, ws) for _ in next, NOJIT do end
     return self
 end
 -- the tiles a canvas pass is about to write (x1, y1 exclusive)
+local SER = 0                                              -- the run serial (M.serial): chg[tile] = the last run writing it
 function Raster:touch(x0, y0, x1, y1) for _ in next, NOJIT do end
     local b = self.buf
-    local tw, used, tiles, rows = b.tw, b.used, b.tiles, b.rows
+    local tw, used, tiles, rows, chg, ser = b.tw, b.used, b.tiles, b.rows, b.chg, SER
     for ty = rshift(y0, 5), rshift(y1 - 1, 5) do for _ in next, NOJIT do end
         rows[ty] = true
-        for tx = rshift(x0, 5), rshift(x1 - 1, 5) do for _ in next, NOJIT do end local k = ty * tw + tx; used[k] = true; tiles[k] = true end
+        for tx = rshift(x0, 5), rshift(x1 - 1, 5) do for _ in next, NOJIT do end local k = ty * tw + tx; used[k] = true; tiles[k] = true; chg[k] = ser end
     end
+end
+-- a new run's serial (call before Compositor:run): the tiles it writes are tagged with it
+function M.serial() for _ in next, NOJIT do end SER = SER + 1; return SER end
+function M.lastSerial() for _ in next, NOJIT do end return SER end
+local function pot(n) for _ in next, NOJIT do end local p = 32; while p < n do for _ in next, NOJIT do end p = p * 2 end return p end
+-- a run of n texels at x0 (a multiple of 32) as one or two power-of-two pieces {x, size, ...} inside 0..W
+local function split(x0, n, W) for _ in next, NOJIT do end
+    local p = pot(n)
+    if p ~= n then p = p / 2 end
+    local out = { min(x0, W - p), p }
+    if n > p then
+        local q = min(pot(n - p), W)
+        out[3], out[4] = min(x0 + p, W - q), q
+    end
+    return out
+end
+-- the canvas boxes {x, y, w, h} holding every tile written by a run after serial `since` (power-of-two sides, inside
+-- the canvas; columns of tiles more than one tile apart make separate groups, so a mirrored layer gives two; a group
+-- is up to 2 x 2 boxes, its sides split into two powers of two rather than rounded up to one), or nil
+-- when they'd cover more than `most` of the canvas (then a whole picture is cheaper)
+function M.changedBoxes(b, since, most) for _ in next, NOJIT do end
+    local tw, th, chg = b.tw, rshift(b.h + 31, 5), b.chg
+    local lo, hi = {}, {}
+    for k, s in pairs(chg) do for _ in next, NOJIT do end
+        if s > since then
+            local ty = floor(k / tw)
+            local tx = k - ty * tw
+            if not lo[tx] or ty < lo[tx] then lo[tx] = ty end
+            if not hi[tx] or ty > hi[tx] then hi[tx] = ty end
+        end
+    end
+    local boxes, area = {}, 0
+    local tx = 0
+    while tx < tw do for _ in next, NOJIT do end
+        if lo[tx] then
+            local x0, y0, y1, x1 = tx, lo[tx], hi[tx], tx
+            local j = tx + 1
+            while j < tw and (lo[j] or (j + 1 < tw and lo[j + 1])) do for _ in next, NOJIT do end
+                if lo[j] then x1 = j; if lo[j] < y0 then y0 = lo[j] end; if hi[j] > y1 then y1 = hi[j] end end
+                j = j + 1
+            end
+            local xs, ys = split(x0 * 32, (x1 - x0 + 1) * 32, b.w), split(y0 * 32, (y1 - y0 + 1) * 32, b.h)
+            for i = 1, #xs, 2 do for _ in next, NOJIT do end
+                for k = 1, #ys, 2 do for _ in next, NOJIT do end
+                    boxes[#boxes + 1] = { x = xs[i], y = ys[k], w = xs[i + 1], h = ys[k + 1] }
+                    area = area + xs[i + 1] * ys[k + 1]
+                end
+            end
+            tx = j
+        else
+            tx = tx + 1
+        end
+    end
+    if area > most * b.w * b.h then return nil end
+    return boxes
 end
 function Raster:remap(key) for _ in next, NOJIT do end                                 -- 0x7B82E0
     for i = 1, #self.keys do for _ in next, NOJIT do end if self.keys[i] == key then return self.vals[i] end end
@@ -912,7 +968,7 @@ local function bufOf(name, w, h) for _ in next, NOJIT do end
     local b = BUFS[key]
     if b then return b end
     local tw, th = rshift(w + 31, 5), rshift(h + 31, 5)
-    b = { px = {}, w = w, h = h, tw = tw, used = {}, tiles = {}, rows = {}, png = {} }
+    b = { px = {}, w = w, h = h, tw = tw, used = {}, tiles = {}, rows = {}, png = {}, chg = {} }
     for k = 0, tw * th - 1 do for _ in next, NOJIT do end b.used[k] = true end          -- (nothing there yet: the first restore writes it all)
     BUFS[key] = b
     return b
@@ -925,8 +981,9 @@ local function restore(b, src, base) for _ in next, NOJIT do end
         set = b.used
     end
     b.base = nil                                            -- (cut off here: the next restore redoes every used tile)
-    local px, from, w, h, tw = b.px, src and src.px, b.w, b.h, b.tw
+    local px, from, w, h, tw, chg = b.px, src and src.px, b.w, b.h, b.tw, b.chg
     for k in pairs(set) do for _ in next, NOJIT do end
+        chg[k] = SER
         local ty = floor(k / tw)
         local x0 = (k - ty * tw) * 32
         local n = (min(w, x0 + 32) - x0) * 4
