@@ -1362,7 +1362,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         -- the exe trig tables for every client (a watcher builds no chase camera; the police light flash needs sin16)
         do for _ in next, NOJIT do end local X = state.phys.camera.exe
             CAM.setTables({ consts = X.consts, asin_tbl = X.asin_tbl, asin_levels = X.asin_levels, atan0 = state.phys.exe.atan0 }) end
-        state.body = Body.new(dat, { units = UNITS, name = state.car, cubemap = CONFIG.CUBEMAP })
+        state.body = Body.new(dat, { units = UNITS, name = state.car, cubemap = CONFIG.CUBEMAP, reflect = CONFIG.REFLECT, gloss = CONFIG.GLOSS })
         state.arrived[state.car .. ".json"], state.arrived[state.car .. ".dat"] = nil, nil
         makeCar()
         state.parts = Parts.new(state.body, state.car, function(f) for _ in next, NOJIT do end

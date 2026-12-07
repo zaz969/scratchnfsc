@@ -53,6 +53,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.body = self.head.body
     self.units = opts.units
     self.cube = opts.cubemap or "engine/defaultcubemap"
+    self.finK = { env = opts.reflect or 1, spec = opts.gloss or 1 }   -- (CONFIG.REFLECT / CONFIG.GLOSS)
     self.tag = opts.name or self.head.car
     self.sheets = {}                                       -- sheet index (0-based) -> {path, image, copy material}
     self.pieces = {}                                       -- piece key -> {tex, col..., page, x, y, w, h, g}
@@ -285,13 +286,13 @@ end
 --            fresnel; Source's lights are far brighter than the game's garage lights (0x746A00), hence SPEC_SCALE.
 -- Phong in VertexLitGeneric needs a $bumpmap: null-bumpmap (garrysmod_dir.vpk, 16 x 16 of (128, 128, 255)) is flat, so
 -- the lit normal stays the mesh normal (no tangents needed).
-local ENV_SCALE = 1               -- the game's 2x env term, as is (tune here after a look in GMod)
-local SPEC_SCALE = 0.125          -- Source phong boost per unit of the game's specular colour
+local ENV_SCALE = 1               -- the game's 2x env term, as is, times CONFIG.REFLECT
+local SPEC_SCALE = 0.125          -- Source phong boost per unit of the game's specular colour, times CONFIG.GLOSS
 local FIN_Q = 8                   -- finish values rounded to 1/8, exponents to powers of 2 (similar finishes share one
                                   -- Source material: each finish is another material and hologram per page)
 local FIN_MAT_CAP = 28            -- body materials at most before fixed finishes stop splitting materials (40 per
                                   -- owner; the paint's finishes always split)
-local function finishOf(c, effect) for _ in next, NOJIT do end
+local function finishOf(c, effect, K) for _ in next, NOJIT do end
     if not c or not (effect == "CarShader" or effect == "CARNORMALMAP") then return nil end
     local pz, cy, sw = c.cvPowers[3], c.cvClampAndScales[2], c.cvClampAndScales[4]
     local fe, N = 0, 16
@@ -300,8 +301,9 @@ local function finishOf(c, effect) for _ in next, NOJIT do end
     local function q(x) for _ in next, NOJIT do end return floor(max(x, 0) * FIN_Q + 0.5) / FIN_Q end
     local env, spec, any = {}, {}, false
     for i = 1, 3 do for _ in next, NOJIT do end
-        env[i] = q(ENV_SCALE * 2 * (c.cvEnvmapMin[i] + c.cvEnvmapRange[i] * fe))
-        spec[i] = q(SPEC_SCALE * (c.cvSpecularMin[i] + c.cvSpecularRange[i] * 0.5))
+        -- (rounded before CONFIG's scales: the scales don't change how many finishes there are)
+        env[i] = q(ENV_SCALE * 2 * (c.cvEnvmapMin[i] + c.cvEnvmapRange[i] * fe)) * K.env
+        spec[i] = q(SPEC_SCALE * (c.cvSpecularMin[i] + c.cvSpecularRange[i] * 0.5)) * K.spec
         any = any or env[i] > 0 or spec[i] > 0
     end
     if not any then return nil end
@@ -347,7 +349,7 @@ local function pieceSpec(self, texHash, c, effect, dyn) for _ in next, NOJIT do 
     local direct = t and t.direct and not (car and t.format ~= "DXT1")
     local fill, mul, colq, a = colourFields(c, effect)
     local spec = { tex = h, want = texHash, t = t, car = car, kind = kind, ref = ref, direct = direct, dyn = dyn, effect = effect,
-        fill = fill, mul = mul, col = colq, a = a, fin = dyn and finishOf(c, effect) or nil }
+        fill = fill, mul = mul, col = colq, a = a, fin = dyn and finishOf(c, effect, self.finK) or nil }
     -- (a picture the chip makes, kid "img": one identity for every new picture, so a new one repaints the piece in place)
     local tk = t and (((dyn or t.kid == "img") and t.kid) or (t.sheet .. "/" .. t.x .. "/" .. t.y)) or "-"
     if dyn then
@@ -492,7 +494,7 @@ function Body:recolour() for _ in next, NOJIT do end
         local m = self.mats[key]
         local c = dyn == "ride+0x280" and B.ride_paint and B.ride_paint.constants
             or dyn == "ride+0x380" and B.ride_paint1 and B.ride_paint1.constants or nil
-        local f = finishOf(c, "CarShader")
+        local f = finishOf(c, "CarShader", self.finK)
         if m and f then applyFinish(m, f, self.cube); m:recompute() end
     end
     return ok
@@ -955,7 +957,7 @@ local function drawPieces(self, e, md, d) for _ in next, NOJIT do end
     local tex0 = d.tex and d.tex[1]
     if not tex0 then return {} end
     local c, dyn = constantsOf(self, md, d, e.swaps)
-    local fin = not dyn and finishOf(c, d.effect) or nil
+    local fin = not dyn and finishOf(c, d.effect, self.finK) or nil
     local bit_ = lightBit(self, partTable, tex0)
     if not bit_ then
         local sp = self:piece(tableTexture(self, partTable, tex0, 0), c, d.effect, dyn)

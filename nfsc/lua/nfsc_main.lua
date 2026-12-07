@@ -51,6 +51,8 @@ local DEFAULTS = {
     -- map's nearest cubemap ("env_cubemap" needs the material's load + $flags2), so a fixed one: engine/defaultcubemap
     -- (any map), or one of the map's own, e.g. "maps/gm_construct/c1280_2432_32" (vbsp names them c<x>_<y>_<z>)
     CUBEMAP = "engine/defaultcubemap",
+    REFLECT = 2,                                           -- cubemap reflection strength, x the game's (a look choice)
+    GLOSS = 4,                                             -- highlight (phong) strength, x the first guess (a look choice)
 }
 
 return function(choices) for _ in next, NOJIT do end
