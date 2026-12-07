@@ -1402,6 +1402,9 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         U.span("vinyl", tv)
         if not okv then say("the vinyl compositor stopped: " .. tostring(err)); state.parts.vjob, state.parts.vnext = nil, nil end
     end
+    -- a new picture or patch (or a repaint due) needs the body's think, also at rest
+    local b = state.body
+    if b and (b.dirty or b.dropQ or b.repaintAt) then state.bodyWork = true end
     -- 5.9 frame gate: past LOAD_STOP nothing runs but the controller's physics (a frame without it would freeze the car
     -- for everyone)
     state.level = loadLevel()

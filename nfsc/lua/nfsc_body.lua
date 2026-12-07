@@ -38,6 +38,7 @@ local F_ADDITIVE, F_ALPHATEST, F_NOCULL, F_TRANSLUCENT = 128, 256, 8192, 2097152
 
 local Body = {}
 Body.__index = Body
+local freeSet                                              -- (near the end: a set's meshes destroyed)
 
 
 -- ------------------------------------------------------------------ the file
@@ -281,9 +282,10 @@ local function pieceSpec(self, texHash, c, effect, dyn) for _ in next, NOJIT do 
     -- on a page of its own, scaled to the page (CHIP DEVIATION: Starfall's render targets are 1024 x 1024)
     local direct = t and t.direct and not (car and t.format ~= "DXT1")
     local fill, mul, colq, a = colourFields(c, effect)
-    local spec = { tex = h, t = t, car = car, kind = kind, ref = ref, direct = direct, dyn = dyn, effect = effect,
+    local spec = { tex = h, want = texHash, t = t, car = car, kind = kind, ref = ref, direct = direct, dyn = dyn, effect = effect,
         fill = fill, mul = mul, col = colq, a = a }
-    local tk = t and ((dyn and t.kid) or (t.sheet .. "/" .. t.x .. "/" .. t.y)) or "-"
+    -- (a picture the chip makes, kid "img": one identity for every new picture, so a new one repaints the piece in place)
+    local tk = t and (((dyn or t.kid == "img") and t.kid) or (t.sheet .. "/" .. t.x .. "/" .. t.y)) or "-"
     if dyn then
         spec.key = table.concat({ h, tk, car and "c" or "m", kind, dyn }, ",")
     else
@@ -391,14 +393,32 @@ end
 -- false when something needs a rebuild instead (the caller then invalidates)
 function Body:recolour() for _ in next, NOJIT do end
     local B = self.body
-    local ok = true
+    local ok, stale = true, {}
     for _, sp in pairs(self.pieces) do for _ in next, NOJIT do end
         if sp.dyn then
             local c = sp.dyn == "ride+0x280" and B.ride_paint and B.ride_paint.constants
                 or sp.dyn == "ride+0x380" and B.ride_paint1 and B.ride_paint1.constants or nil
-            local new = pieceSpec(self, sp.tex, c, sp.effect, sp.dyn)
-            if new.key ~= sp.key or not self:setPieceColours(sp, new) then ok = false end
-        elseif texOf(self, sp.tex) ~= sp.t then ok = false end
+            -- (the hash the draw asked for: one missing at build time was drawn with the default texture)
+            local new = pieceSpec(self, sp.want or sp.tex, c, sp.effect, sp.dyn)
+            if new.key ~= sp.key then
+                -- a later build already made the piece it now resolves to: this one is left over (a set built before the
+                -- texture existed), so it goes instead of forcing another rebuild
+                if self.pieces[new.key] then stale[#stale + 1] = sp.key else ok = false end
+            elseif not self:setPieceColours(sp, new) then ok = false end
+        else
+            local t = texOf(self, sp.want or sp.tex)
+            if t ~= sp.t then
+                if t and sp.t and t.kid == "img" and sp.t.kid == "img" and not sp.direct and t.w == sp.t.w and t.h == sp.t.h
+                    and kindOf(t.state) == sp.kind then
+                    sp.t = t; setDirtyPage(self, sp)               -- a new picture of the same size: repainted in place
+                else ok = false end
+            end
+        end
+    end
+    if #stale > 0 then
+        for _, k in ipairs(stale) do for _ in next, NOJIT do end self.pieces[k] = nil end
+        -- (cached sets may still use them: only the shown one is kept)
+        for sig, set in pairs(self.sets) do for _ in next, NOJIT do end if set ~= self.current then freeSet(self, set); self.sets[sig] = nil end end
     end
     return ok
 end
@@ -877,8 +897,9 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
     for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end
         local sh = self.head.sheets[i + 1]
         if not sh.gone then
-            while not self.sheets[i] and not U.mayBig("image", sh.size or 100000) do for _ in next, NOJIT do end coroutine.yield() end
-            U.big("image", sh.size or 100000, self.sheet, self, i); coroutine.yield()
+            local kind, size = sh.png and "picture" or "image", sh.png and 1 or (sh.size or 100000)
+            while not self.sheets[i] and not U.mayBig(kind, size) do for _ in next, NOJIT do end coroutine.yield() end
+            U.big(kind, size, self.sheet, self, i); coroutine.yield()
         end
     end   -- temp files written here, not in a render hook
     local Mi = invRigid(Md)
@@ -985,7 +1006,6 @@ local function vmatrix(m, units, out) for _ in next, NOJIT do end
 end
 Body.vmatrix = vmatrix
 
-local freeSet                                              -- (below: a set's meshes destroyed)
 -- think: build the set the draw list asks for (paced), show it once the atlas is painted, place the moving parts.
 -- list: nfsc_draw.lua's draw list (W); Md: the body frame matrix the list's body entries are relative to;
 -- pivot: the hologram standing at Md (the caller moves it); lights: pkt.lightsOn.
@@ -997,9 +1017,10 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
         for i = 0, #self.head.sheets - 1 do for _ in next, NOJIT do end
             if not self.sheets[i] and not self.head.sheets[i + 1].gone then
                 local sh = self.head.sheets[i + 1]
-                local size = sh.size or (sh.png and #sh.png) or 100000
-                if not U.mayBig("image", size) then break end
-                U.big("image", size, self.sheet, self, i)
+                -- (the chip's own pictures: a cost per call of their own, so small patches don't skew the sheets' per-byte cost)
+                local kind, size = sh.png and "picture" or "image", sh.png and 1 or (sh.size or 100000)
+                if not U.mayBig(kind, size) then break end
+                U.big(kind, size, self.sheet, self, i)
                 if timer.systime() - t0 >= min(0.003, U.left()) then break end   -- (more next frame)
             end
         end
