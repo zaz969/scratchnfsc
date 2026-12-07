@@ -875,6 +875,7 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
         local cur = self.current
         local old = cur and cur ~= self.retired and not self.dirty and cur or nil
         self.thread = coroutine.create(function() for _ in next, NOJIT do end self.sets[sig] = self:buildSet(L, M, old) end)
+        self._dbgT0 = timer.realtime(); print("NFSCDBG body build start geomVer " .. tostring(self.geomVer))   -- NFSCDBG (temporary)
     end
     if self.thread then
         local from = timer.systime()
@@ -883,8 +884,9 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
             local ok, res = pcall(coroutine.resume, self.thread)
             if not ok then self.dead = true; self.thread = nil; error("the car's body failed: " .. tostring(res)) end
             -- (Starfall's resume is unprotected and returns only what's yielded: the set is stored by the coroutine)
-            if coroutine.status(self.thread) == "dead" then self.thread = nil end
+            if coroutine.status(self.thread) == "dead" then self.thread = nil; print(string.format("NFSCDBG body build done in %.2f s", timer.realtime() - (self._dbgT0 or 0))) end   -- NFSCDBG (temporary)
         end
+        if slice <= 0 and timer.realtime() - (self._dbgS or 0) > 2 then self._dbgS = timer.realtime(); print(string.format("NFSCDBG body starved: avg %.2f ms of %.2f ms", cpuTotalAverage() * 1000, cpuMax() * 1000)) end   -- NFSCDBG (temporary)
     end
     -- the asked set once built and painted, else the one shown (its pieces keep their places through a repaint)
     set = self.sets[sig]
@@ -892,7 +894,7 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
     -- settled: the asked set is built, painted and shown (nothing left for later frames)
     self.settled = self.sets[sig] ~= nil and self.sets[sig] == set and not self.thread and not self.dirty and self.painted == true
     if not set then return false end
-    if not set.shown then self:showSet(set, pivot) end
+    if not set.shown then self:showSet(set, pivot); print("NFSCDBG body set shown") end   -- NFSCDBG (temporary)
     if set ~= self.current then
         -- the set it replaces lets its holograms go (200 per owner); its meshes stay cached for a while (KEEP_SETS)
         if self.current then

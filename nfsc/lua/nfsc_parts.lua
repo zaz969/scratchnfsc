@@ -407,6 +407,11 @@ function M:frame() for _ in next, NOJIT do end
     key = table.concat(key, ",")
     local B = self.body.body
     local changed = false
+    do for _ in next, NOJIT do end local old, diff = {}, {}   -- NFSCDBG (temporary): the slots that changed
+        for kv in string.gmatch(self.key or "", "[^,]+") do for _ in next, NOJIT do end old[kv] = true end
+        for kv in string.gmatch(key, "[^,]+") do for _ in next, NOJIT do end if not old[kv] then diff[#diff + 1] = kv end end
+        local w = {}; for _, s in ipairs({ 0x17, 0x4E, 0x4D, 0x30, 0x4C, 0x1D, 0x49, 0x4B, 0x54 }) do for _ in next, NOJIT do end w[#w + 1] = string.format("%x=%s", s, tostring(L.slots[s])) end
+        print("NFSCDBG parts new " .. table.concat(diff, " ") .. " | wanted " .. table.concat(w, " ")) end
     if key ~= self.key then
         local models, parts = {}, {}
         for k, v in pairs(self.stockModels) do for _ in next, NOJIT do end models[k] = v end
