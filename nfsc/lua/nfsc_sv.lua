@@ -80,10 +80,26 @@ local function tellDriver(to) for _ in next, NOJIT do end
     net.send(to)
 end
 
+-- the headlight / lightbar switch (nfsc_cl.lua, N): from the driver, kept and passed on to everyone else
+local lightMode = 0
+local function tellLights(to) for _ in next, NOJIT do end
+    net.start("nfsc_lights")
+    net.writeUInt(lightMode, 8)
+    net.send(to)
+end
+net.receive("nfsc_lights", function(_, from) for _ in next, NOJIT do end
+    if from ~= driverNow and from ~= controller then return end
+    lightMode = net.readUInt(8) % 4
+    local to = {}
+    for _, p in ipairs(find.allPlayers()) do for _ in next, NOJIT do end if p:isValid() and p ~= from then to[#to + 1] = p end end
+    if #to > 0 then tellLights(to) end
+end)
+
 net.receive("nfsc_hello", function(_, ply) for _ in next, NOJIT do end
     if not ply:isValid() then return end
     tellSetup(ply)
     tellDriver(ply)
+    tellLights(ply)
     if lastRaw then
         net.start("nfsc_snap")
         net.writeData(lastRaw, SNAP_BYTES)
@@ -137,6 +153,7 @@ net.receive("nfsc_car", function(_, from) for _ in next, NOJIT do end
     CONFIG.CAR = name
     carGen = (carGen + 1) % 65536
     lastRec = nil
+    lightMode = 0
     tellSetup(nil)
 end)
 

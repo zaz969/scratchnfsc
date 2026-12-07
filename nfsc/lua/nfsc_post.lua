@@ -107,12 +107,13 @@ local function flash(t, ph, amp) for _ in next, NOJIT do end                    
     return b <= f32(0.2) and 0 or a * a * amp
 end
 -- 0x7CBC40: one entry's intensity for light bits L / broken B at time t; p4 0 (the car) or 8 (trail copies)
-local function intensity(e, L, B, t, p4, idx) for _ in next, NOJIT do end
+local function intensity(e, L, B, t, p4, idx, off) for _ in next, NOJIT do end
     local hl, hr, b54, b4c, b48, r5c, r58, c50, c44, c3c = 1, 1, 0.5, 0, 0.5, 0, 0, 0, 0, 0
     if band(p4, 8) == 0 then
         if band(L, 1) ~= 0 then hl = 1 end; if band(B, 1) ~= 0 then hl = 0 end
         if band(L, 2) ~= 0 then hr = 1 end; if band(B, 2) ~= 0 then hr = 0 end
     else hl, hr = 0, 0 end
+    if off then hl, hr, b54, b48 = 0, 0, 0, 0 end      -- lights switched off (N): brake / reverse still light
     if band(L, 0x40) ~= 0 then r5c, r58 = 1, 1 end
     if band(B, 0x40) ~= 0 then r5c, r58 = 0, 0 end
     if band(L, 8) ~= 0 then b54 = 16.5 end; if band(B, 8) ~= 0 then b54 = 0 end
@@ -190,7 +191,7 @@ function P:emit(e, I, p, dir, v) for _ in next, NOJIT do end
     end
 end
 
--- postdrawtranslucentrenderables: the car's flares. c = { pivot, L, B, t (s), speed (m/s), nos }
+-- postdrawtranslucentrenderables: the car's flares. c = { pivot, L, B, t (s), speed (m/s), nos, off }
 function P:drawFlares(c) for _ in next, NOJIT do end
     self.quads = 0
     if not self.ready or #self.list == 0 or not c.pivot or not c.pivot:isValid() then return end
@@ -209,7 +210,7 @@ function P:drawFlares(c) for _ in next, NOJIT do end
     local function emit(origin, angle, at, p4, only) for _ in next, NOJIT do end
         for idx, e in ipairs(self.list) do for _ in next, NOJIT do end
             if only == nil or e.type == only then
-                local I = intensity(e, c.L, c.B, t, p4, idx - 1)
+                local I = intensity(e, c.L, c.B, t, p4, idx - 1, c.off)
                 if I ~= 0 then
                     local lp = localToWorld(e.pos * K, Angle(), origin, angle)
                     if at then lp = at + (lp - origin) end

@@ -138,7 +138,7 @@ end
 
 -- 0x729320 draw rule after the light update (index.html applyLights + tableTexture): per solid texture, the first
 -- record of the part's table with from == hash and to != 0 swaps in `to`; a light record's `to` is its value for the
--- light state (0x7ADC90: headlights on in game, other lights by their bit of `bits`, nothing broken off-world).
+-- light state (0x7ADC90: headlights by bit 1 (the N switch), other lights by their bit of `bits`, nothing broken off-world).
 local function tableTexture(self, tableKey, hash, bits) for _ in next, NOJIT do end
     local tb = tableKey and U.key(self.body.tables, tableKey)
     if not tb then return hash end
@@ -146,7 +146,7 @@ local function tableTexture(self, tableKey, hash, bits) for _ in next, NOJIT do 
         local to = rec[2]
         for _, L in ipairs(self.body.lights) do for _ in next, NOJIT do end
             if L.table == tableKey and L.record + 1 == r then
-                local on = L.light == "head" or band(bits, L.light) ~= 0
+                local on = band(bits, L.light == "head" and 1 or L.light) ~= 0
                 to = L.values[on and 2 or 1]
                 break
             end
@@ -155,12 +155,13 @@ local function tableTexture(self, tableKey, hash, bits) for _ in next, NOJIT do 
     end
     return hash
 end
--- the light bit a texture lookup depends on (nil: none); the lights of a table (not 'head') are tried one by one
+-- the light bit a texture lookup depends on (nil: none); the lights of a table are tried one by one ('head' = bit 1)
 local function lightBit(self, tableKey, hash) for _ in next, NOJIT do end
     if not tableKey then return nil end
     local off = tableTexture(self, tableKey, hash, 0)
     for _, L in ipairs(self.body.lights) do for _ in next, NOJIT do end
-        if L.table == tableKey and L.light ~= "head" and tableTexture(self, tableKey, hash, L.light) ~= off then return L.light end
+        local b = L.light == "head" and 1 or L.light
+        if L.table == tableKey and tableTexture(self, tableKey, hash, b) ~= off then return b end
     end
     return nil
 end

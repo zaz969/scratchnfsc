@@ -245,7 +245,14 @@ function M:frame(dt, wb, view, worldPos, on) for _ in next, NOJIT do end
             self:engineVoices(out, d3)
         end
     elseif not on then self:stopCar() end
+    self:sirenVoice(on and self.siren == true, view == nil)
     self:mix(worldPos)
+end
+-- the police siren (self.siren, set by nfsc_cl.lua): the looping wail of siren_mb.abk (sample 2). APPROX level.
+function M:sirenVoice(on, d3) for _ in next, NOJIT do end
+    local v = self.voices.siren
+    if v and (not on or v.d3 ~= d3) then self:release(v); self.voices.siren = nil; v = nil end
+    if on and not v then self.voices.siren = { file = "siren_mb.abk", idx = 2, loop = true, gain = 0.5, pitch = 1, pan = 0, d3 = d3 } end
 end
 -- an FE sound index (the G menu's ctx.onSound)
 function M:feSound(i) for _ in next, NOJIT do end

@@ -272,6 +272,15 @@ end
 local function drawInfo() for _ in next, NOJIT do end return DR.CarDrawInfo.new(state.body.body, state.phys, { game = 6, allZones = CONFIG.ALL_WHEELS, fixedLod = true,
         ec = DR.ecRender(state.body.body, state.body.head.ec) }) end
 
+-- ------------------------------------------------------------------ lights (N; user 2026-12-07)
+-- state.lightMode: a car cycles lights -> off; a police car lights -> lights + lightbar and siren -> lightbar and
+-- siren -> off. Lightbar = the game's flash bits 0x1000 / 0x2000 / 0x4000 (nfsc_post.lua intensity).
+local function isCop() for _ in next, NOJIT do end local n = string.lower(state.car or ""); return string.find(n, "^cop") ~= nil or string.find(n, "^player_cop") ~= nil end
+local function lightModes() for _ in next, NOJIT do end return isCop() and 4 or 2 end
+local function headOn() for _ in next, NOJIT do end local m = state.lightMode or 0; return m == 0 or (m == 1 and isCop()) end
+local function barOn() for _ in next, NOJIT do end local m = state.lightMode or 0; return isCop() and (m == 1 or m == 2) end
+net.receive("nfsc_lights", function() for _ in next, NOJIT do end state.lightMode = net.readUInt(8) end)
+
 -- ------------------------------------------------------------------ sound (nfsc_sound.lua)
 -- every client hears the car it draws: the driver and riders in 2D through the chase camera, everyone else in 3D at
 -- the car within the fade distance. It needs bass (files and 2D: the HUD connection); without it the car is silent.
@@ -370,6 +379,7 @@ local function soundTick(c, rend, cam, dt) for _ in next, NOJIT do end
         view.V = cam.viewM; view.camDt = dt
     end
     local on = riding() or eyePos():getDistance(wp) < 2500
+    snd.siren = barOn()
     snd:frame(dt, rend.wb, view, wp, on)
 end
 
@@ -792,7 +802,7 @@ local function readInput(c) for _ in next, NOJIT do end
     inp.throttle = math.max(key(KEY.W), key(KEY.UP))
     inp.brake = math.max(key(KEY.S), key(KEY.DOWN))
     inp.handbrake = key(KEY.SPACE)
-    inp.nos = key(KEY.N)
+    inp.nos = key(KEY.LALT)
     -- steering sign: +steer turns toward +x (row0, the car's right)
     inp.steer = math.max(key(KEY.D), key(KEY.RIGHT)) - math.max(key(KEY.A), key(KEY.LEFT))
 end
@@ -900,7 +910,9 @@ local function bodyTick(rend, vw) for _ in next, NOJIT do end
         for _, e in ipairs(list) do for _ in next, NOJIT do end if e.wheel == nil and e.tip == nil and e.slot ~= 0x2D then M = e.matrix; break end end
         state.posePrev = state.poseCur
         state.poseCur = poseOf(M)
-        state.body:think(list, M, state.pivot, rend.pkt and rend.pkt.lightsOn or 0)
+        -- bits 1 | 2 | 4 are the headlights: the player's switch, not the packet's
+        local lights = bit.band(rend.pkt and rend.pkt.lightsOn or 0, bit.bnot(7))
+        state.body:think(list, M, state.pivot, headOn() and bit.bor(lights, 7) or lights)
         state.bodyWork = not state.body.settled
     end
 end
@@ -1076,6 +1088,7 @@ local function unloadCar() for _ in next, NOJIT do end
     state.hud, state.hudLoader = nil, nil
     state.record, state.recBlob, state.pendingLook, state.pairs = nil, nil, nil, nil
     state.physStale, state.wantL = false, nil
+    state.lightMode = 0
     state.poseCur, state.posePrev, state.camCur, state.camPrev = nil, nil, nil, nil
     state.bodyWork, state.partsSaid, state.far = false, nil, false
     view = nil
@@ -1233,7 +1246,9 @@ hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d
     local rend, c = state.rend, state.proxy
     if controlling() and state.rendDriver and state.sim then rend, c = state.rendDriver, state.sim.car end
     local v = c.body and c.body.vel or { 0, 0, 0 }
-    state.post:drawFlares({ pivot = state.pivot, L = rend.pkt and rend.pkt.lightsOn or 0, B = rend.pkt and rend.pkt.lightsBroken or 0,
+    local L = rend.pkt and rend.pkt.lightsOn or 0
+    if barOn() then L = bit.bor(L, 0x7000) end
+    state.post:drawFlares({ pivot = state.pivot, off = not headOn(), L = L, B = rend.pkt and rend.pkt.lightsBroken or 0,
         t = state.playT or 0, speed = sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]), nos = c.engine and c.engine.nosOn >= 1 })
     if state.shadows and state.body and not state.far and state.origin then
         local ok, n = pcall(state.body.drawShadows, state.body, state.shadows, function(x, y, z) for _ in next, NOJIT do end return worldOf({ x, y, z }) end)
@@ -1284,6 +1299,13 @@ hook.add("inputPressed", "nfsc_menu", function(k) for _ in next, NOJIT do end
     if k == KEY.C and not state.menu then
         local cam = riding() and state.rcam or state.cam
         if cam then state.view = (cam.view + 1) % 5; cam:setView(state.view) end
+        return
+    end
+    if k == KEY.N and not state.menu and driving() then
+        state.lightMode = ((state.lightMode or 0) + 1) % lightModes()
+        net.start("nfsc_lights")
+        net.writeUInt(state.lightMode, 8)
+        net.send()
         return
     end
     if k ~= KEY.G then return end
