@@ -303,6 +303,7 @@ end
 local VPATCH_MAX = 24                                       -- patches on one picture before a whole one is made again
 local VPATCH_MOST = 0.75                                    -- a step's boxes past this share of the canvas: a whole picture
 local VIDLE = 1                                             -- s after the last patch: the whole picture is made (temp files go)
+local VRELEASE = 10                                         -- s after the last vinyl work: the compositor's buffers are let go
 local function startVinyl(self, L, force) for _ in next, NOJIT do end
     local has = L.vinyl and #L.vinyl > 0
     if not has and not self.vinylState and not self.vjob then return end   -- (the page: no context yet, no layers)
@@ -319,6 +320,7 @@ local function startVinyl(self, L, force) for _ in next, NOJIT do end
     if not self.comp then self.comp = VINYL.Compositor.new(self.vlib, meta) end
     local list, edit = L.vinyl or {}, L.edit
     self.vLastL = L
+    self.vBufs = true
     local job
     job = coroutine.create(function() for _ in next, NOJIT do end
         local ride = VINYL.rideFromRecord(list, meta, edit, self.vlib.consts)
@@ -400,7 +402,12 @@ function M:tick(load) for _ in next, NOJIT do end
     local co = self.vjob
     if not co and not self.vHeld then
         if self.vForce and self.vLastL then self.vForce = nil; self.vSer = nil; startVinyl(self, self.vLastL, true)
-        elseif (self.vPatches or 0) > 0 and timer.systime() - (self.vApplied or 0) >= VIDLE then self.vPatches = 0; vinylWhole(self) end
+        elseif (self.vPatches or 0) > 0 and timer.systime() - (self.vApplied or 0) >= VIDLE then self.vPatches = 0; vinylWhole(self)
+        elseif self.vBufs and (self.vPatches or 0) == 0 and timer.systime() - (self.vApplied or 0) >= VRELEASE then
+            -- (the canvas goes with them: the next step makes a whole picture)
+            self.vBufs, self.vSer = nil, nil
+            VINYL.release()
+        end
         co = self.vjob
     end
     if not co then return end

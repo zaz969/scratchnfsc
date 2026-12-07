@@ -1411,7 +1411,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         elseif changed then state.info = drawInfo(); state.bodyWork = true end
     end
     -- the layered vinyl compositor's job (nfsc_parts.lua tick: a slice of it while the CPU allows)
-    if state.parts and (state.parts.vjob or state.parts.vHeld or state.parts.vForce or (state.parts.vPatches or 0) > 0) then
+    if state.parts and (state.parts.vjob or state.parts.vHeld or state.parts.vForce or state.parts.vBufs or (state.parts.vPatches or 0) > 0) then
         local tv = timer.systime()
         local okv, err = pcall(state.parts.tick, state.parts, load)
         U.span("vinyl", tv)

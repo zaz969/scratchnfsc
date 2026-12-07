@@ -949,6 +949,9 @@ end
 
 -- the big tables, made once per size and shared by every Compositor (one job runs at a time)
 local WS, BUFS = {}, {}
+-- the big buffers let go (canvas, LOWER, masks, blend: millions of table slots; the GC scans each table in one go,
+-- so kept alive they cost a lump of CPU every collection cycle). The next run builds them again.
+function M.release() for _ in next, NOJIT do end WS, BUFS = {}, {} end
 -- the masks and blend buffer for w x h
 function Compositor:workspace(w, h) for _ in next, NOJIT do end
     local key = w .. "x" .. h

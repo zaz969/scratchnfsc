@@ -205,7 +205,7 @@ local spent, since, said = {}, 0, 0
 -- taken off) added up per function name; a slow span and the report name the top ones. Costs a few microseconds a
 -- call, so it is off unless asked for. A coroutine's yield inside a traced call leaves its frames open: the next call
 -- out closes them (their time goes to it).
-local trOn, trN, trStack, trSpan, trWin = false, 0, {}, {}, {}
+local trOn, trN, trStack, trSpan, trWin, trCalls, trOrig = false, 0, {}, {}, {}, {}, {}
 local systime = timer.systime
 local function trLeave(name, t0, n, ...) for _ in next, NOJIT do end
     if trN >= n then
@@ -227,7 +227,9 @@ local function wrapTable(prefix, t, deep) for _ in next, NOJIT do end
         if type(k) == "string" and string.sub(k, 1, 2) ~= "__" then
             if type(f) == "function" then
                 local name = prefix .. "." .. k
+                trOrig[name] = { t, k, f }
                 t[k] = function(...) for _ in next, NOJIT do end
+                    trCalls[name] = (trCalls[name] or 0) + 1
                     local n = trN + 1
                     trN = n; trStack[n] = 0
                     return trLeave(name, systime(), n, f(...))
@@ -280,7 +282,20 @@ function U.report() for _ in next, NOJIT do end
         print(string.format("nfsc cpu %.0f%%, ms in the last %.1f s: %s", load * 100, now - since, table.concat(t, ", ")))
         if trOn then print("nfsc cpu functions (own ms): " .. topOf(trWin, 8)) end
     end
-    if now - since >= WINDOW then spent, since = {}, now; trWin = {} end
+    if now - since >= WINDOW then
+        -- (functions called very often with tiny bodies: unwrapped, the tracer's own cost would be most of their time)
+        if trOn then
+            local gone = {}
+            for name, n in pairs(trCalls) do for _ in next, NOJIT do end
+                local o = trOrig[name]
+                if o and n > 2000 * (now - since) and (trWin[name] or 0) / n < 0.00001 then
+                    o[1][o[2]] = o[3]; trOrig[name] = nil; gone[#gone + 1] = name
+                end
+            end
+            if #gone > 0 and player() == owner() then print("nfsc trace: stopped timing (too frequent) " .. table.concat(gone, ", ")) end
+        end
+        spent, since = {}, now; trWin, trCalls = {}, {}
+    end
 end
 -- time a big call and learn its cost per unit (bytes, vertices)
 function U.big(kind, units, fn, ...) for _ in next, NOJIT do end
