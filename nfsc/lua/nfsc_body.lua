@@ -14,8 +14,8 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 --             lerp(k v1, r1 t.rgb, t.a), r1 = c10.x (v1 - W) + W, alpha = t.a v1.w; other effects tex x colour;
 --   state   = the texture's render state word (0x73B9E0): alpha test (ref), blend (additive when dest = ONE).
 -- DEVIATION (playbook Phase 9; post materials only, memory post-materials-only): Source lights the car
--- (VertexLitGeneric) in place of the game's light context; envmap + specular as Source's cubemap + phong (finishOf);
--- flakes are not drawn; every material is two-sided (NOCULL, as the page draws).
+-- (VertexLitGeneric) in place of the game's light context; envmap + specular as a fixed Source cubemap (CONFIG.CUBEMAP)
+-- + phong (finishOf); flakes are not drawn; every material is two-sided (NOCULL, as the page draws).
 -- Starfall limits (libs_cl/render.lua, libs_sh/mesh.lua, libs_cl/file.lua): render targets are 1024 x 1024 (the
 -- atlas pages), 40 user materials, 200 holograms, 1000 meshes / 1M triangles, 256 temp files, all per owner.
 
@@ -52,6 +52,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.base = base                                      -- payload offset 0 = byte base + 1
     self.body = self.head.body
     self.units = opts.units
+    self.cube = opts.cubemap or "engine/defaultcubemap"
     self.tag = opts.name or self.head.car
     self.sheets = {}                                       -- sheet index (0-based) -> {path, image, copy material}
     self.pieces = {}                                       -- piece key -> {tex, col..., page, x, y, w, h, g}
@@ -274,7 +275,7 @@ local function colourFields(c, effect) for _ in next, NOJIT do end
 end
 -- The finish of a car-shader draw (reflection + gloss) as Source VertexLitGeneric parameters. CHIP DEVIATION (post
 -- materials only): the car shaders' terms (IDI_CAR_FX / IDI_CARNORMALMAP_FX technique 0, tools/d3dsm.py) mapped onto
--- Source's, with the map's cubemap in place of the game's ENVIROMAP and Source's lights in place of the light context:
+-- Source's, with a fixed cubemap (CONFIG.CUBEMAP) in place of the game's ENVIROMAP and Source's lights in place of the light context:
 --   envmap   ps: + 2 env(R) v2.rgb (1 - min(t.a, cvVinylScales.z)) [back faces x 0.25]; vs: v2.rgb = cvEnvmapMin +
 --            cvEnvmapRange fe, fe = min((N.V)^cvPowers.z, cvClampAndScales.y) cvClampAndScales.w. Source has one tint per
 --            material: fe averaged over N.V in [0, 1] (paints: range < 0, so the game's reflection is stronger at grazing
@@ -309,14 +310,16 @@ local function finishOf(c, effect) for _ in next, NOJIT do end
     return { env = env, spec = spec, exp = e,
         key = table.concat({ env[1], env[2], env[3], spec[1], spec[2], spec[3], e }, "/") }
 end
--- a material takes a finish (nil: plain); Source reads the env_cubemap string when the shader initialises (recompute)
-local function applyFinish(m, f) for _ in next, NOJIT do end
+-- a material takes a finish (nil: plain). cube: a cubemap texture path. Not "env_cubemap": Source resolves that name
+-- only while a material loads (BaseShader LoadCubeMap, which also sets MATERIAL_VAR2_USES_ENV_CUBEMAP), and Starfall's
+-- materials are made empty and reused, with $flags2 blocked: set later, it binds nothing (seen in GMod 2026-12-07)
+local function applyFinish(m, f, cube) for _ in next, NOJIT do end
     if f then
-        m:setString("$envmap", "env_cubemap")
+        m:setTexture("$envmap", cube)
         m:setVector("$envmaptint", Vector(f.env[1], f.env[2], f.env[3]))
         local s = f.spec[1] + f.spec[2] + f.spec[3]
         if s > 0 then
-            m:setString("$bumpmap", "null-bumpmap")
+            m:setTexture("$bumpmap", "null-bumpmap")
             m:setInt("$phong", 1)
             m:setFloat("$phongexponent", f.exp)
             m:setFloat("$phongboost", 1)
@@ -441,7 +444,7 @@ function Body:setPieceColours(sp, new) for _ in next, NOJIT do end
     if sp.direct then
         local m = self.mats["direct:" .. sp.key]
         if m then
-            applyFinish(m, sp.fin)
+            applyFinish(m, sp.fin, self.cube)
             local c = sp.car and sp.mul or sp.col
             m:setVector("$color2", Vector(c[1] / 255, c[2] / 255, c[3] / 255))
             if sp.kind ~= "solid" then m:setFloat("$alpha", sp.a / 255) end
@@ -490,7 +493,7 @@ function Body:recolour() for _ in next, NOJIT do end
         local c = dyn == "ride+0x280" and B.ride_paint and B.ride_paint.constants
             or dyn == "ride+0x380" and B.ride_paint1 and B.ride_paint1.constants or nil
         local f = finishOf(c, "CarShader")
-        if m and f then applyFinish(m, f); m:recompute() end
+        if m and f then applyFinish(m, f, self.cube); m:recompute() end
     end
     return ok
 end
@@ -744,7 +747,7 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     if m then return m, key end
     m = material.create("VertexLitGeneric")
     self.matN = (self.matN or 0) + 1
-    if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin) end
+    if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin, self.cube) end
     if sp.dyn and string.find(key, "~dyn:", 1, true) then self.dynMats[key] = sp.dyn end
     m:setInt("$flags", KIND_FLAGS[sp.kind])
     if sp.kind == "test" then m:setFloat("$alphatestreference", sp.ref / 255) end

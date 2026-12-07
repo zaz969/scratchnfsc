@@ -47,6 +47,10 @@ local DEFAULTS = {
     SEAT_OFFSET = { -0.1, 0.37, 0.15 },                    -- the seat from the car's origin, W metres (forward, left, up): a choice
     GROUND = "trace",                                      -- "trace": Source's world (ground and walls, DEVIATION); "flat": the plane at the chip
     ALL_WHEELS = true,                                     -- all four wheels and brakes always drawn (PORT_EXCEPTIONS 26)
+    -- the cubemap the car's paint, chrome and glass reflect: a cubemap texture path. Starfall's materials can't use the
+    -- map's nearest cubemap ("env_cubemap" needs the material's load + $flags2), so a fixed one: engine/defaultcubemap
+    -- (any map), or one of the map's own, e.g. "maps/gm_construct/c1280_2432_32" (vbsp names them c<x>_<y>_<z>)
+    CUBEMAP = "engine/defaultcubemap",
 }
 
 return function(choices) for _ in next, NOJIT do end
