@@ -265,7 +265,7 @@ function U.span(tag, t0) for _ in next, NOJIT do end
     if d > SLOW and player() == owner() then
         print(string.format("nfsc cpu: %s took %.0f ms in one go [%s]", tag, d * 1000, topOf(trSpan, 6)))
     end
-    trSpan = {}; trN = 0
+    if trN == 0 then trSpan = {} end                       -- (a span inside a traced call, U.big's: the outer one keeps adding)
 end
 function U.report() for _ in next, NOJIT do end
     local now = timer.systime()

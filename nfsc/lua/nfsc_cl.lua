@@ -24,7 +24,19 @@ local Parts = require("nfsc_parts.lua")
 -- (menu + FE engine + screens, ~400 KB of Lua to compile) and the HUD. Everyone shares the small look module.
 local Look = require("nfsc_look.lua")
 local HudCl, Menu = nil, nil
-local function traceMods(m) for _ in next, NOJIT do end if CONFIG.TRACE then U.trace(m) end end
+-- CONFIG.TRACE: the modules are wrapped once the car is first built and settled (the tracer's cost on top of the load
+-- would pass the quota); modules loaded before then wait in traceLater
+local traceLater, traceReady = {}, false
+local function traceMods(m) for _ in next, NOJIT do end
+    if not CONFIG.TRACE then return end
+    if traceReady then U.trace(m) else traceLater[#traceLater + 1] = m end
+end
+local function traceStart() for _ in next, NOJIT do end
+    if traceReady or not CONFIG.TRACE then return end
+    traceReady = true
+    for _, m in ipairs(traceLater) do for _ in next, NOJIT do end U.trace(m) end
+    traceLater = {}
+end
 local function hudMod() for _ in next, NOJIT do end
     if not HudCl then
         HudCl = require("nfsc_hudcl.lua")
@@ -1417,6 +1429,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         U.span("vinyl", tv)
         if not okv then say("the vinyl compositor stopped: " .. tostring(err)); state.parts.vjob, state.parts.vnext = nil, nil end
     end
+    if not traceReady and CONFIG.TRACE and state.body and state.body.settled then traceStart() end
     -- a new picture or patch (or a repaint due) needs the body's think, also at rest
     local b = state.body
     if b and (b.dirty or b.repaintAt) then state.bodyWork = true end
