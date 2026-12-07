@@ -1429,7 +1429,19 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         U.span("vinyl", tv)
         if not okv then say("the vinyl compositor stopped: " .. tostring(err)); state.parts.vjob, state.parts.vnext = nil, nil end
     end
-    if not traceReady and CONFIG.TRACE and state.body and state.body.settled then traceStart() end
+    if not traceReady and CONFIG.TRACE then
+        -- (the car, its parts and jobs all done, then 8 s more: the load's work is over)
+        local quiet = state.body and state.body.settled and #state.jobs == 0 and state.parts and not state.parts.pending
+            and not state.parts.vjob and not (state.snd and (state.snd.pending or 0) > 0)
+        if not quiet then state.traceQuiet = nil
+        else
+            state.traceQuiet = state.traceQuiet or timer.realtime()
+            if timer.realtime() - state.traceQuiet >= 8 then
+                traceStart()
+                if player() == owner() then print("nfsc trace: started (the CPU lines name the functions from now on)") end
+            end
+        end
+    end
     -- a new picture or patch (or a repaint due) needs the body's think, also at rest
     local b = state.body
     if b and (b.dirty or b.repaintAt) then state.bodyWork = true end
