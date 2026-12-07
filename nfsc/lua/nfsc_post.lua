@@ -236,6 +236,46 @@ function P:drawFlares(c) for _ in next, NOJIT do end
     render.overrideBlend(false)
 end
 
+-- the headlight beam (user 2026-12-07; not the game's lighting): one white projected texture from between the
+-- headlight flare markers (workshop Starfall's light.createProjected). Call every think; on = false takes it away.
+local BEAM = { far = 1400, hfov = 90, vfov = 50, bright = 3, pitch = 6 }
+function P:headlight(on, pivot) for _ in next, NOJIT do end
+    local list = self.list
+    if not (on and list and pivot and pivot:isValid()) then
+        if self.beam then pcall(self.beam.remove, self.beam); self.beam = nil end
+        return
+    end
+    if self.beamList ~= list then                          -- the markers' mean place and direction, car frame
+        self.beamList, self.beamPos = list, nil
+        local p, d, n = Vector(), Vector(), 0
+        for _, e in ipairs(list) do for _ in next, NOJIT do end
+            if e.hash == "9db90133" or e.hash == "d09091c6" then p = p + e.pos; d = d + e.dir; n = n + 1 end
+        end
+        if n > 0 then
+            self.beamPos = p / n * self.units
+            self.beamAng = Angle(BEAM.pitch, math.deg(math.atan2(d[2], d[1])), 0)
+        end
+    end
+    if not self.beamPos then return end
+    local pos, ang = localToWorld(self.beamPos, self.beamAng, pivot:getPos(), pivot:getAngles())
+    pos = pos + ang:getForward() * 6
+    local b = self.beam
+    if not b then
+        if self.beamFailed then return end
+        local ok, made = pcall(light.createProjected)
+        if not ok then self.beamFailed = true; return end
+        b = made
+        b:setTexture("effects/flashlight001")
+        b:setColor(Color(255, 255, 255))
+        b:setBrightness(BEAM.bright)
+        b:setNearZ(8); b:setFarZ(BEAM.far)
+        b:setHorizontalFOV(BEAM.hfov); b:setVerticalFOV(BEAM.vfov)
+        b:setEnableShadows(false)
+        self.beam = b
+    end
+    b:setPos(pos); b:setAngles(ang); b:update()
+end
+
 -- drawhud: the vignette multiplied over the screen
 function P:drawVignette() for _ in next, NOJIT do end
     if not self.ready then return end

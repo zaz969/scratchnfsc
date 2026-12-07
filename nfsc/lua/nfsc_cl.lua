@@ -1215,6 +1215,8 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     local ok, err = xpcall(frame, function(e, tb) for _ in next, NOJIT do end return tostring(e) .. "\n" .. tostring(tb or debug.traceback()) end)
     if not ok then hook.remove("think", "nfsc_cl"); error(err) end
     menuFrame(load)
+    -- after the frame has placed the pivot
+    state.post:headlight(headOn() and state.info ~= nil and not state.far, state.pivot)
     -- the channels between render ticks (one-shots ending, the menu's sounds)
     if not state.sndTicked and soundOK() then state.snd:mix(nil) end
     state.sndTicked = false
@@ -1249,7 +1251,7 @@ hook.add("postdrawtranslucentrenderables", "nfsc_flares", function(_, sky, sky3d
     local L = rend.pkt and rend.pkt.lightsOn or 0
     if barOn() then L = bit.bor(L, 0x7000) end
     state.post:drawFlares({ pivot = state.pivot, off = not headOn(), L = L, B = rend.pkt and rend.pkt.lightsBroken or 0,
-        t = state.playT or 0, speed = sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]), nos = c.engine and c.engine.nosOn >= 1 })
+        t = timer.curtime() % 600, speed = sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]), nos = c.engine and c.engine.nosOn >= 1 })
     if state.shadows and state.body and not state.far and state.origin then
         local ok, n = pcall(state.body.drawShadows, state.body, state.shadows, function(x, y, z) for _ in next, NOJIT do end return worldOf({ x, y, z }) end)
         if ok then state.shadowQuads = n else render.overrideBlend(false); state.shadows = nil; say("car shadow stopped: " .. errText(n)) end
