@@ -1077,8 +1077,34 @@ local function unloadCar() for _ in next, NOJIT do end
     state.placeNew = true
     loaded = false
 end
+-- Other players seated in the car: their model sticks out of the roof (the car is drawn as a mesh, the seat is an
+-- invisible prop), so it is hidden on this client while they sit. Starfall allows setNoDraw on a player only for the
+-- chip's owner's own client (any player) or for the chip owner's model (any client); where it is refused the seated
+-- player stays visible. Checked 4x a second.
+local hiddenRiders, nextHide = {}, 0
+local function hideRiders() for _ in next, NOJIT do end
+    local now = timer.realtime()
+    if now < nextHide then return end
+    nextHide = now + 0.25
+    local seen = {}
+    for _, i in ipairs(state.seats) do for _ in next, NOJIT do end
+        local s = entity(i)
+        local d = s and s:isValid() and s:getDriver()
+        if d and d:isValid() and d ~= me then
+            seen[d] = true
+            if hiddenRiders[d] == nil then hiddenRiders[d] = pcall(d.setNoDraw, d, true) end   -- false: refused, not retried
+        end
+    end
+    for p, ok in pairs(hiddenRiders) do for _ in next, NOJIT do end
+        if not seen[p] then
+            if ok and p:isValid() then pcall(p.setNoDraw, p, false) end
+            hiddenRiders[p] = nil
+        end
+    end
+end
 local REOPEN_WAIT = 60                                     -- s: how long a chosen car may take to load and reopen the menu
 hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
+    hideRiders()
     if not state.car or not state.origin then return end
     dl:pump()
     if state.wantGen ~= state.gen then
