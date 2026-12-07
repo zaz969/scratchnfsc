@@ -568,14 +568,19 @@ local function runJobs(load) for _ in next, NOJIT do end
     local f = table.remove(q, 1)
     U.big("job", 1, f)
 end
--- the car list (cars.json: the cars with chip data, tools/sf_build.py); without it the menu has no CAR SELECT.
--- nil while it downloads
+-- the car list (cars.json: [export name, shown name] of the cars with chip data, tools/sf_build.py); without it the
+-- menu has no CAR SELECT. state.carList = the export names, state.carLabels = the shown ones. nil while it downloads
 local function carListReady() for _ in next, NOJIT do end
     if state.carList == nil then
         local okc, cj = pcall(want, "cars.json")
         if okc and cj == nil then return nil end
         local okd, list = pcall(json.decode, okc and cj or "", true)
-        state.carList = okd and type(list) == "table" and #list > 0 and list or false
+        state.carList = false
+        if okd and type(list) == "table" and #list > 0 then
+            local ids, labels = {}, {}
+            for i, c in ipairs(list) do for _ in next, NOJIT do end ids[i], labels[i] = c[1], c[2] end
+            state.carList, state.carLabels = ids, labels
+        end
         state.arrived["cars.json"] = nil
     end
     return state.carList
@@ -615,7 +620,7 @@ local function openMenu(load) for _ in next, NOJIT do end
     if state.carList then
         local cur = -1
         for i, n in ipairs(state.carList) do for _ in next, NOJIT do end if n == state.car then cur = i - 1; break end end
-        ctx.cars = { names = state.carList, current = cur }
+        ctx.cars = { names = state.carLabels, current = cur }
     end
     ctx.introPlayed = state.introPlayed
     state.introPlayed = nil

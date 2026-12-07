@@ -253,7 +253,7 @@ function M.new(ctx) for _ in next, NOJIT do end
     function vars:get(k) for _ in next, NOJIT do end return self.t[k] end
     function vars:set(k, v) for _ in next, NOJIT do end self.t[k] = v end
     self.session = SC.CustomizeSession.new(page)
-    -- the car list (CAR SELECT, PORT_EXCEPTIONS 24; index.html ctx.cars): ctx.cars = {names, current (0-based)};
+    -- the car list (CAR SELECT, PORT_EXCEPTIONS 24; index.html ctx.cars): ctx.cars = {names (shown), current (0-based)};
     -- choosing closes the menu with chooseCar set (the client loads that car, then opens the menu again)
     local cars
     if ctx.cars then
