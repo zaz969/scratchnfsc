@@ -586,7 +586,6 @@ local function openMenu(load) for _ in next, NOJIT do end
     local ok, dat = pcall(want, "menu.dat")
     if not ok then say(tostring(dat)); state.menuWanted = false; return end
     if not dat then
-        if not state.menuSaid then say("loading the customize menu"); state.menuSaid = true end
         state.menuWanted = true; return
     end
     if carListReady() == nil then state.menuWanted = true; return end
