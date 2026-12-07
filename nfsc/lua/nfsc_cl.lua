@@ -284,7 +284,12 @@ state.post = Post.new({ want = function(f) for _ in next, NOJIT do end local ok,
 local function levelsOf() for _ in next, NOJIT do end
     local up = state.stockPhys.upgrades
     if not up or not state.pairs then local z = {}; for i = 0, 6 do for _ in next, NOJIT do end z[i] = 0 end; return z end
-    return PERF.installedLevels(up, state.pairs)
+    -- cached per pairs table (asked every frame by the sound and particle code; it changes only with a new setup)
+    local c = state.levelsCache
+    if c and c.up == up and c.pairs == state.pairs then return c.lv end
+    local lv = PERF.installedLevels(up, state.pairs)
+    state.levelsCache = { up = up, pairs = state.pairs, lv = lv }
+    return lv
 end
 -- car particle effects (nfsc_particles.lua, SPEC 29; materials only, PORT_EXCEPTIONS 21): post/fx.json and its three
 -- images (tools/export_chip_fx.py); one ParticleSystem per car, attached to both render states (driver / watcher)
@@ -350,9 +355,15 @@ end
 local function soundTick(c, rend, cam, dt) for _ in next, NOJIT do end
     if not soundOK() then return end
     local snd = state.snd
-    if not snd:setCar(state.car, state.stockPhys, c, levelsOf(), state.phys.attrs) then return end
     local M = rend.block.M
     local wp = worldOf({ M[13], M[14], M[15] })
+    -- CPU (user 2026-12-06): a car out of earshot of a client that isn't in it builds no sound driver and fetches no sound
+    -- files; one already built is silenced
+    if not riding() and eyePos():getDistance(wp) >= 2500 then
+        if snd.drv then snd:frame(dt, rend.wb, nil, wp, false) end
+        return
+    end
+    if not snd:setCar(state.car, state.stockPhys, c, levelsOf(), state.phys.attrs) then return end
     local view
     if riding() and cam then
         view = cam:pose()
@@ -401,7 +412,7 @@ local function applyLook(L, preview) for _ in next, NOJIT do end
 end
 -- CHIP DEVIATION (cost, PORT_EXCEPTIONS 28): a look that arrives with the car (saved setup, another player's record,
 -- the menu's close) goes through the jobs, one small step a frame, each only when the car is built and the CPU has room
-local function needsSim() for _ in next, NOJIT do end return controlling() or driving() or owning() end
+local function needsSim() for _ in next, NOJIT do end return controlling() or driving() or (state.takerId ~= nil and state.takerId == me:getSteamID()) end
 local function queueLook(L) for _ in next, NOJIT do end
     local q = state.jobs
     q[#q + 1] = function() for _ in next, NOJIT do end applyLookA(L) end
