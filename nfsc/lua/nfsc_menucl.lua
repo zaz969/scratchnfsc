@@ -331,6 +331,7 @@ function M:frame(dt, load) for _ in next, NOJIT do end
     if self.showRec and now - self.showAt >= PREVIEW_REST and U.room() then
         local rec, edit = self.showRec, self.showEdit
         self.showRec = nil
+        print("NFSCDBG preview handed over")   -- NFSCDBG (temporary)
         if self.ctx.show then self.ctx.show(rec, edit) end
     elseif load < PREFETCH_LOAD and now - (self.prefetchAt or 0) >= PREFETCH_EVERY then
         self.prefetchAt = now

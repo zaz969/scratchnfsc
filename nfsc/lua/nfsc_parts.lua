@@ -398,7 +398,10 @@ function M:frame() for _ in next, NOJIT do end
         for _, s in ipairs(A.slots) do for _ in next, NOJIT do end record[s] = L.slots[s] end
         slots = SC.rebuild(record, function(p) for _ in next, NOJIT do end return A.opts[p] end)
     end
-    if not filesReady(self, A, slots, L) then return false end
+    if not filesReady(self, A, slots, L) then
+        if not self._dbgWait or timer.realtime() - self._dbgWait > 2 then self._dbgWait = timer.realtime(); print("NFSCDBG parts waiting for files") end   -- NFSCDBG (temporary)
+        return false
+    end
     local key = {}
     for s = 0, 0x69 do for _ in next, NOJIT do end if A and A.managed[s] and slots[s] then key[#key + 1] = s .. "=" .. slots[s] end end
     key = table.concat(key, ",")
@@ -479,6 +482,7 @@ function M:frame() for _ in next, NOJIT do end
     local ec = DR.ecRender(B, self.body.head.ec)
     if ec then DR.ecTables(B, ec) end
     self.pending = false
+    print("NFSCDBG parts applied key changed " .. tostring(changed) .. " look " .. tostring(lookChanged))   -- NFSCDBG (temporary)
     return changed or lookChanged
 end
 

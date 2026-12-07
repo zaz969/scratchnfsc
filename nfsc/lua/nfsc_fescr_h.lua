@@ -156,6 +156,10 @@ function FPS:labels(ty, level) for _ in next, NOJIT do end
     local recs = U.key(tab.perfsliders, tostring(ty + 5)) or {}
     local rec
     for _, r in ipairs(recs) do for _ in next, NOJIT do end if r[1] == lid then rec = r; break end end
+    do for _ in next, NOJIT do end local kt = {}; for k in pairs(tab.perfsliders or {}) do for _ in next, NOJIT do end kt[#kt + 1] = type(k) .. ":" .. tostring(k) end   -- NFSCDBG (temporary)
+        print(string.format("NFSCDBG perf ty %s level %s tier %s lid %s key %s pv %s a247 %s recs %d rec %s keys %s", tostring(ty), tostring(level),
+            tostring(Ss:tier()), tostring(lid), Ss:perfKey(), tostring(U.key(tab.pvehicle, Ss:perfKey()) ~= nil), tostring(pv.a247), #recs,
+            rec and tostring(rec[2]) .. "/" .. tostring(rec[5]) or "none", table.concat(kt, ","))) end
     if not rec then return end
     local v7020 = self.v7020
     local function map(h) for _ in next, NOJIT do end
