@@ -46,7 +46,8 @@ local DEFAULTS = {
     SEAT_MODEL = "models/nova/airboat_seat.mdl",
     SEAT_OFFSET = { -0.1, 0.37, 0.15 },                    -- the seat from the car's origin, W metres (forward, left, up): a choice
     GROUND = "trace",                                      -- "trace": Source's world (ground and walls, DEVIATION); "flat": the plane at the chip
-    ALL_WHEELS = true,                                     -- all four wheels and brakes always drawn (PORT_EXCEPTIONS 26)
+    ALL_WHEELS = true,
+    TRACE = false,                                         -- true: the CPU reports name the chip's functions that took the time (costs a little)                                     -- all four wheels and brakes always drawn (PORT_EXCEPTIONS 26)
 }
 
 return function(choices) for _ in next, NOJIT do end

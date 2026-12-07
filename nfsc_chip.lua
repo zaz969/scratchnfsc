@@ -55,6 +55,7 @@ local CONFIG = {                                           -- any key of nfsc_ma
     -- SEATS = 2,
     -- SEAT_MODEL = "models/nova/airboat_seat.mdl",
     -- GROUND = "trace",                                   -- "trace": Source's world; "flat": the plane at the chip
+    -- TRACE = true,                                       -- CPU reports name the functions that took the time (slower)
 }
 
 require("nfsc_main.lua")(CONFIG)

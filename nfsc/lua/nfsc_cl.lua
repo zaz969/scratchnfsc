@@ -24,8 +24,21 @@ local Parts = require("nfsc_parts.lua")
 -- (menu + FE engine + screens, ~400 KB of Lua to compile) and the HUD. Everyone shares the small look module.
 local Look = require("nfsc_look.lua")
 local HudCl, Menu = nil, nil
-local function hudMod() for _ in next, NOJIT do end if not HudCl then HudCl = require("nfsc_hudcl.lua") end return HudCl end
-local function menuMod() for _ in next, NOJIT do end if not Menu then Menu = require("nfsc_menucl.lua") end return Menu end
+local function traceMods(m) for _ in next, NOJIT do end if CONFIG.TRACE then U.trace(m) end end
+local function hudMod() for _ in next, NOJIT do end
+    if not HudCl then
+        HudCl = require("nfsc_hudcl.lua")
+        traceMods({ HudCl = HudCl, HUD = require("nfsc_hud.lua"), FE = require("nfsc_fengine.lua") })
+    end
+    return HudCl
+end
+local function menuMod() for _ in next, NOJIT do end
+    if not Menu then
+        Menu = require("nfsc_menucl.lua")
+        traceMods({ Menu = Menu, FE = require("nfsc_fengine.lua"), FP = require("nfsc_feparts.lua"), SC = require("nfsc_fescreens.lua") })
+    end
+    return Menu
+end
 local CUST = require("nfsc_custom.lua")
 local Sound = require("nfsc_sound.lua")
 local PERF = require("nfsc_perf.lua")
@@ -100,6 +113,8 @@ end
 -- The chip owner reads data/sf_filedata/nfsc/<file>; everyone else downloads CONFIG.BASE .. <file> through the scheduler
 -- (nfsc_dl.lua: packed chunks, every http slot busy, a temp-file cache; user 2026-12-06).
 local DL = require("nfsc_dl.lua")
+traceMods({ NFSC = NFSC, CAM = CAM, R = R, DR = DR, Body = Body, Parts = Parts, Look = Look, CUST = CUST, Sound = Sound,
+    PERF = PERF, Post = Post, PX = PX, DL = DL })
 local dl = DL.new({ base = CONFIG.BASE, store = state.arrived, cache = function() for _ in next, NOJIT do end return me ~= owner() and hasPermission("file.writeTemp") end, say = say,
     mayBig = U.mayBig, big = U.big, tries = TRIES, retryAfter = TRY_AFTER,
     busy = function() for _ in next, NOJIT do end return state.snd ~= nil and (state.snd.pending or 0) > 0 end })
@@ -1404,7 +1419,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     end
     -- a new picture or patch (or a repaint due) needs the body's think, also at rest
     local b = state.body
-    if b and (b.dirty or b.dropQ or b.repaintAt) then state.bodyWork = true end
+    if b and (b.dirty or b.repaintAt) then state.bodyWork = true end
     -- 5.9 frame gate: past LOAD_STOP nothing runs but the controller's physics (a frame without it would freeze the car
     -- for everyone)
     state.level = loadLevel()

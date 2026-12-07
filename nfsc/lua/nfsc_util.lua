@@ -201,10 +201,71 @@ end
 local HOT, REPORT_AT, SLOW, WINDOW = 0.88, 0.8, 0.04, 1
 function U.hot() for _ in next, NOJIT do end return cpuTotalAverage() > HOT * cpuMax() end
 local spent, since, said = {}, 0, 0
+-- the tracer (CONFIG.TRACE, U.trace): the chip's module and class functions wrapped, each call's own time (its callees'
+-- taken off) added up per function name; a slow span and the report name the top ones. Costs a few microseconds a
+-- call, so it is off unless asked for. A coroutine's yield inside a traced call leaves its frames open: the next call
+-- out closes them (their time goes to it).
+local trOn, trN, trStack, trSpan, trWin = false, 0, {}, {}, {}
+local systime = timer.systime
+local function trLeave(name, t0, n, ...) for _ in next, NOJIT do end
+    if trN >= n then
+        local d = systime() - t0
+        trN = n - 1
+        local own = d - trStack[n]
+        trSpan[name] = (trSpan[name] or 0) + own
+        trWin[name] = (trWin[name] or 0) + own
+        if n > 1 then trStack[n - 1] = trStack[n - 1] + d end
+    end
+    return ...
+end
+local wrapped = {}
+local function wrapTable(prefix, t, deep) for _ in next, NOJIT do end
+    if type(t) ~= "table" or wrapped[t] or t == U then return end
+    wrapped[t] = true
+    local subs = {}
+    for k, f in pairs(t) do for _ in next, NOJIT do end
+        if type(k) == "string" and string.sub(k, 1, 2) ~= "__" then
+            if type(f) == "function" then
+                local name = prefix .. "." .. k
+                t[k] = function(...) for _ in next, NOJIT do end
+                    local n = trN + 1
+                    trN = n; trStack[n] = 0
+                    return trLeave(name, systime(), n, f(...))
+                end
+            elseif type(f) == "table" and deep then subs[k] = f end
+        end
+    end
+    for k, sub in pairs(subs) do for _ in next, NOJIT do end
+        local has = false
+        for _, v in pairs(sub) do for _ in next, NOJIT do end if type(v) == "function" then has = true; break end end
+        if has then wrapTable(prefix .. "." .. k, sub, false) end
+    end
+end
+-- mods: {name = module table}; each module's functions and those of the tables in it (its classes)
+function U.trace(mods) for _ in next, NOJIT do end
+    trOn = true
+    for name, m in pairs(mods) do for _ in next, NOJIT do end wrapTable(name, m, true) end
+end
+function U.tracing() for _ in next, NOJIT do end return trOn end
+local function topOf(acc, n) for _ in next, NOJIT do end
+    local list = {}
+    for k, v in pairs(acc) do for _ in next, NOJIT do end if v >= 0.0005 then list[#list + 1] = { k, v } end end
+    table.sort(list, function(a, b) for _ in next, NOJIT do end return a[2] > b[2] end)
+    local t = {}
+    for i = 1, math.min(#list, n) do for _ in next, NOJIT do end t[i] = string.format("%s %.0f", list[i][1], list[i][2] * 1000) end
+    return table.concat(t, ", ")
+end
+local hinted = false
 function U.span(tag, t0) for _ in next, NOJIT do end
     local d = timer.systime() - t0
     spent[tag] = (spent[tag] or 0) + d
-    if d > SLOW and player() == owner() then print(string.format("nfsc cpu: %s took %.0f ms in one go", tag, d * 1000)) end
+    if d > SLOW and player() == owner() then
+        local extra = ""
+        if trOn then extra = " [" .. topOf(trSpan, 6) .. "]"
+        elseif not hinted then hinted = true; extra = " (TRACE = true in the chip's CONFIG names the functions)" end
+        print(string.format("nfsc cpu: %s took %.0f ms in one go%s", tag, d * 1000, extra))
+    end
+    if trOn then trSpan = {}; trN = 0 end
 end
 function U.report() for _ in next, NOJIT do end
     local now = timer.systime()
@@ -217,8 +278,9 @@ function U.report() for _ in next, NOJIT do end
         local t = {}
         for i = 1, math.min(#list, 6) do for _ in next, NOJIT do end t[i] = string.format("%s %.0f", list[i][1], list[i][2] * 1000) end
         print(string.format("nfsc cpu %.0f%%, ms in the last %.1f s: %s", load * 100, now - since, table.concat(t, ", ")))
+        if trOn then print("nfsc cpu functions (own ms): " .. topOf(trWin, 8)) end
     end
-    if now - since >= WINDOW then spent, since = {}, now end
+    if now - since >= WINDOW then spent, since = {}, now; trWin = {} end
 end
 -- time a big call and learn its cost per unit (bytes, vertices)
 function U.big(kind, units, fn, ...) for _ in next, NOJIT do end
