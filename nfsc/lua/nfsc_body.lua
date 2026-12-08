@@ -322,9 +322,13 @@ local function applyFinish(m, f, look) for _ in next, NOJIT do end
     if f then
         m:setTexture("$envmap", look.cube)
         m:setVector("$envmaptint", Vector(f.env[1], f.env[2], f.env[3]))
+        -- the envmap mask from the bumpmap's alpha (null-bumpmap has none: 1), never the atlas page's alpha (the phong
+        -- path otherwise may mask the envmap by the base alpha; seen in GMod 2026-12-07: no reflection at all)
+        m:setInt("$basealphaenvmapmask", 0)
         local s = f.spec[1] + f.spec[2] + f.spec[3]
         if s > 0 then
             m:setTexture("$bumpmap", "null-bumpmap")
+            m:setInt("$normalmapalphaenvmapmask", 1)
             m:setInt("$phong", 1)
             m:setFloat("$phongexponent", f.exp)
             m:setFloat("$phongboost", 1)
@@ -756,7 +760,7 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     m = material.create("VertexLitGeneric")
     self.matN = (self.matN or 0) + 1
     if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin, self.look) end
-    if sp.dyn and string.find(key, "~dyn:", 1, true) then self.dynMats[key] = sp.dyn end
+    if sp.dyn and string.find(key, "~dyn:", 1, true) then self.dynMats[key] = sp.dyn; self.diagMat = self.diagMat or m end
     local flags = KIND_FLAGS[sp.kind] + (self.bake and F_VERTEXCOLOR or 0)
     m:setInt("$flags", flags)
     self.matFlags[m] = flags
@@ -772,6 +776,19 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     end                                                    -- (a new page's material gets it at the next paint)
     m:recompute()
     self.mats[key] = m
+    -- (diagnosis, once a car: what GMod holds for the paint's finish, printed for the chip owner)
+    if self.diagMat == m and not self.diagSaid and player() == owner() then
+        self.diagSaid = true
+        local ok, kv = pcall(m.getKeyValues, m)
+        if ok and kv then
+            local t = {}
+            for _, k in ipairs({ "$envmap", "$envmaptint", "$envmapfresnel", "$phong", "$phongboost", "$phongexponent", "$phongtint",
+                "$phongfresnelranges", "$bumpmap", "$normalmapalphaenvmapmask", "$basealphaenvmapmask", "$flags" }) do for _ in next, NOJIT do end
+                t[#t + 1] = k .. "=" .. tostring(kv[k])
+            end
+            print("[nfsc] paint material: " .. table.concat(t, " "))
+        end
+    end
     return m, key
 end
 
