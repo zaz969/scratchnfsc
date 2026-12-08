@@ -53,7 +53,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.base = base                                      -- payload offset 0 = byte base + 1
     self.body = self.head.body
     self.units = opts.units
-    self.cube = opts.cubemap or "engine/defaultcubemap"
+    self.look = { cube = opts.cubemap or "hlmv/cubemap", fres = opts.fresnel or { 0, 1, 0 }, envFresnel = opts.envFresnel or 0 }
     self.finK = { env = opts.reflect or 1, spec = opts.gloss or 1 }   -- (CONFIG.REFLECT / CONFIG.GLOSS)
     self.tag = opts.name or self.head.car
     self.sheets = {}                                       -- sheet index (0-based) -> {path, image, copy material}
@@ -317,9 +317,10 @@ end
 -- a material takes a finish (nil: plain). cube: a cubemap texture path. Not "env_cubemap": Source resolves that name
 -- only while a material loads (BaseShader LoadCubeMap, which also sets MATERIAL_VAR2_USES_ENV_CUBEMAP), and Starfall's
 -- materials are made empty and reused, with $flags2 blocked: set later, it binds nothing (seen in GMod 2026-12-07)
-local function applyFinish(m, f, cube) for _ in next, NOJIT do end
+-- look: {cube = the cubemap texture, fres = $phongfresnelranges {x, y, z}, envFresnel = $envmapfresnel} (CONFIG)
+local function applyFinish(m, f, look) for _ in next, NOJIT do end
     if f then
-        m:setTexture("$envmap", cube)
+        m:setTexture("$envmap", look.cube)
         m:setVector("$envmaptint", Vector(f.env[1], f.env[2], f.env[3]))
         local s = f.spec[1] + f.spec[2] + f.spec[3]
         if s > 0 then
@@ -328,7 +329,10 @@ local function applyFinish(m, f, cube) for _ in next, NOJIT do end
             m:setFloat("$phongexponent", f.exp)
             m:setFloat("$phongboost", 1)
             m:setVector("$phongtint", Vector(f.spec[1], f.spec[2], f.spec[3]))
-            m:setVector("$phongfresnelranges", Vector(1, 1, 1))
+            -- Source's Fresnel: ranges.y + (f >= 0 ? ranges.z : ranges.x) f, f = (1 - N.V)^2 - 0.5 (0 1 0: none); it
+            -- scales the phong, and the envmap by $envmapfresnel (the phong path only; web/gmodsim models both)
+            m:setVector("$phongfresnelranges", Vector(look.fres[1], look.fres[2], look.fres[3]))
+            m:setFloat("$envmapfresnel", look.envFresnel)
         else
             m:setInt("$phong", 0)
         end
@@ -448,7 +452,7 @@ function Body:setPieceColours(sp, new) for _ in next, NOJIT do end
     if sp.direct then
         local m = self.mats["direct:" .. sp.key]
         if m then
-            applyFinish(m, sp.fin, self.cube)
+            applyFinish(m, sp.fin, self.look)
             local c = sp.car and sp.mul or sp.col
             m:setVector("$color2", Vector(c[1] / 255, c[2] / 255, c[3] / 255))
             if sp.kind ~= "solid" then m:setFloat("$alpha", sp.a / 255) end
@@ -497,7 +501,7 @@ function Body:recolour() for _ in next, NOJIT do end
         local c = dyn == "ride+0x280" and B.ride_paint and B.ride_paint.constants
             or dyn == "ride+0x380" and B.ride_paint1 and B.ride_paint1.constants or nil
         local f = finishOf(c, "CarShader", self.finK)
-        if m and f then applyFinish(m, f, self.cube); m:recompute() end
+        if m and f then applyFinish(m, f, self.look); m:recompute() end
     end
     return ok
 end
@@ -751,7 +755,7 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     if m then return m, key end
     m = material.create("VertexLitGeneric")
     self.matN = (self.matN or 0) + 1
-    if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin, self.cube) end
+    if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin, self.look) end
     if sp.dyn and string.find(key, "~dyn:", 1, true) then self.dynMats[key] = sp.dyn end
     local flags = KIND_FLAGS[sp.kind] + (self.bake and F_VERTEXCOLOR or 0)
     m:setInt("$flags", flags)

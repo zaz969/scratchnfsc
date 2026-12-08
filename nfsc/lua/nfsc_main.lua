@@ -48,11 +48,15 @@ local DEFAULTS = {
     GROUND = "trace",                                      -- "trace": Source's world (ground and walls, DEVIATION); "flat": the plane at the chip
     ALL_WHEELS = true,                                     -- all four wheels and brakes always drawn (PORT_EXCEPTIONS 26)
     -- the cubemap the car's paint, chrome and glass reflect: a cubemap texture path. Starfall's materials can't use the
-    -- map's nearest cubemap ("env_cubemap" needs the material's load + $flags2), so a fixed one: engine/defaultcubemap
-    -- (any map), or one of the map's own, e.g. "maps/gm_construct/c1280_2432_32" (vbsp names them c<x>_<y>_<z>)
-    CUBEMAP = "engine/defaultcubemap",
-    REFLECT = 2,                                           -- cubemap reflection strength, x the game's (a look choice)
-    GLOSS = 4,                                             -- highlight (phong) strength, x the first guess (a look choice)
+    -- map's nearest cubemap ("env_cubemap" needs the material's load + $flags2), so a fixed one. GMod's own
+    -- engine/defaultcubemap is black (32 x 32); HL2's base content has hlmv/cubemap (256, desert sky + horizon: visible
+    -- reflections) and matsys_regressiontest/cubemap (512, bright overcast). A map's own: "maps/<map>/c<x>_<y>_<z>"
+    -- (gm_construct's are 32 x 32, gm_flatgrass's 256). Look choices tuned in web/gmodsim (2026-12-07):
+    CUBEMAP = "hlmv/cubemap",
+    REFLECT = 3,                                           -- cubemap reflection strength, x the game's
+    GLOSS = 6,                                             -- highlight (phong) strength, x the first guess
+    FRESNEL = { 0.9, 0.6, 1.4 },                           -- $phongfresnelranges (0.15 x facing .. 1.3 x grazing; 0 1 0 = none)
+    ENV_FRESNEL = 1,                                       -- $envmapfresnel: the reflection follows FRESNEL too (0 = flat)
 }
 
 return function(choices) for _ in next, NOJIT do end
