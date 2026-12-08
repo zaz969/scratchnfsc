@@ -766,7 +766,7 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     m = material.create("VertexLitGeneric")
     self.matN = (self.matN or 0) + 1
     if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin, self.look) end
-    if sp.dyn and string.find(key, "~dyn:", 1, true) then self.dynMats[key] = sp.dyn; self.diagMat = self.diagMat or m end
+    if sp.dyn and string.find(key, "~dyn:", 1, true) then self.dynMats[key] = sp.dyn end
     local flags = KIND_FLAGS[sp.kind] + (self.bake and F_VERTEXCOLOR or 0)
     m:setInt("$flags", flags)
     self.matFlags[m] = flags
@@ -780,28 +780,8 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     elseif self.painted and self.rt[self.rtLive][sp.page] then
         m:setTextureRenderTarget("$basetexture", self.rt[self.rtLive][sp.page])
     end                                                    -- (a new page's material gets it at the next paint)
-    local preEnv = (self.diagMat == m and not self.diagSaid) and select(2, pcall(m.getTexture, m, "$envmap")) or nil
     m:recompute()
     self.mats[key] = m
-    -- (diagnosis, once a car: what GMod holds for the paint's finish, printed for the chip owner)
-    if self.diagMat == m and not self.diagSaid and player() == owner() then
-        self.diagSaid = true
-        local ok, kv = pcall(m.getKeyValues, m)
-        if ok and kv then
-            local t = {}
-            for _, k in ipairs({ "$envmap", "$envmaptint", "$envmapfresnel", "$phong", "$phongboost", "$phongexponent", "$phongtint",
-                "$phongfresnelranges", "$bumpmap", "$normalmapalphaenvmapmask", "$basealphaenvmapmask", "$flags" }) do for _ in next, NOJIT do end
-                t[#t + 1] = k .. "=" .. tostring(kv[k])
-            end
-            print("[nfsc] paint material: " .. table.concat(t, " "))
-            local okP, postEnv = pcall(m.getTexture, m, "$envmap")
-            local okS, spec = pcall(convar.getInt, "mat_specular")
-            local okE, ex = pcall(file.existsInGame, "materials/" .. self.look.cube .. ".vtf")
-            print(string.format("[nfsc] envmap %q: before recompute %s, after %s; mat_specular %s; file in game %s",
-                self.look.cube, tostring(preEnv), okP and tostring(postEnv) or ("err " .. tostring(postEnv)),
-                okS and tostring(spec) or ("err " .. tostring(spec)), okE and tostring(ex) or ("err " .. tostring(ex))))
-        end
-    end
     return m, key
 end
 
