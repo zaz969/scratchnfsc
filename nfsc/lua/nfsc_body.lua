@@ -53,7 +53,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.base = base                                      -- payload offset 0 = byte base + 1
     self.body = self.head.body
     self.units = opts.units
-    self.look = { cube = opts.cubemap or "shadertest/shadertest_env", fres = opts.fresnel or { 0, 1, 0 }, envFresnel = opts.envFresnel or 0 }
+    self.look = { cube = opts.cubemap or "matsys_regressiontest/cubemap", fres = opts.fresnel or { 0, 1, 0 }, envFresnel = opts.envFresnel or 0 }
     self.finK = { env = opts.reflect or 1, spec = opts.gloss or 1 }   -- (CONFIG.REFLECT / CONFIG.GLOSS)
     self.tag = opts.name or self.head.car
     self.sheets = {}                                       -- sheet index (0-based) -> {path, image, copy material}
@@ -318,7 +318,7 @@ end
 -- only while a material loads (BaseShader LoadCubeMap, which also sets MATERIAL_VAR2_USES_ENV_CUBEMAP), and Starfall's
 -- materials are made empty and reused, with $flags2 blocked: set later, it binds nothing (seen in GMod 2026-12-07)
 -- look: {cube = the cubemap texture, fres = $phongfresnelranges {x, y, z}, envFresnel = $envmapfresnel} (CONFIG)
-local DEFAULT_CUBE = "shadertest/shadertest_env"
+local DEFAULT_CUBE = "matsys_regressiontest/cubemap"
 local function applyFinish(m, f, look) for _ in next, NOJIT do end
     if f then
         m:setTexture("$envmap", look.cube)
