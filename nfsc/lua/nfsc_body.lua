@@ -54,7 +54,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.body = self.head.body
     self.units = opts.units
     self.look = { cube = opts.cubemap or "matsys_regressiontest/cubemap", fres = opts.fresnel or { 1, 1, 1 }, envFresnel = opts.envFresnel or 0,
-        rim = opts.rim or 0, rimExp = opts.rimExp or 4 }
+        rim = opts.rim or 0, rimExp = opts.rimExp or 4, floor = opts.reflectFloor or 1 }
     -- (CONFIG.REFLECT / CONFIG.PAINT_REFLECT / CONFIG.GLOSS)
     self.finK = { env = opts.reflect or 1, envPaint = opts.paintReflect or opts.reflect or 1, spec = opts.gloss or 1 }
     self.tag = opts.name or self.head.car
@@ -374,6 +374,9 @@ local function pieceSpec(self, texHash, c, effect, dyn) for _ in next, NOJIT do 
     local t, h = texOf(self, texHash)
     local car = effect == "CarShader" or effect == "CARNORMALMAP"
     local kind, ref = kindOf(t and t.state)
+    -- (a texture opaque in the game whose sheet alpha holds its lightness, export_chip.py lmask: drawn solid; an alpha
+    -- test of it cut nothing, at most a stray texel)
+    if t and t.lmask then kind, ref = "solid", 0 end
     -- a texture larger than a page draws through its own material (the car shaders' lerp with t.a = 1 is r1 t.rgb: the
     -- material's colour), unless it has alpha for the lerp to show the paint through (a generic vinyl skin): then it goes
     -- on a page of its own, scaled to the page (CHIP DEVIATION: Starfall's render targets are 1024 x 1024)
@@ -706,24 +709,66 @@ function Body:target(buf, page) for _ in next, NOJIT do end
     return B[page]
 end
 
+-- CHIP DEVIATION (look, user 2026-12-08): the reflection mask. Source's phong path multiplies the envmap by the base
+-- texture's alpha (SDK 2013 skin_ps20b.fxc: fEnvMapMask = baseColor.a without $normalmapalphaenvmapmask), and an opaque
+-- material uses that alpha for nothing else, so a solid car piece's page alpha is its per-pixel reflection:
+-- mask = floor + (1 - floor) l(colour), l = (linear Rec.709 luminance)^(1/2.2) (multiplicative: l(a b) = l(a) l(b)).
+-- The envmap is added, so a flat amount reads as chrome on black and vanishes on white; by lightness it shows evenly.
+-- (The game masks it by 1 - min(t.a, cvVinylScales.z) instead.) Lightness of a texture comes from its sheet alpha
+-- (export_chip.py lmask); of another texture's covered part, l(colour) x LMASK_GUESS.
+local LIN = {}
+for i = 0, 255 do for _ in next, NOJIT do end local v = i / 255; LIN[i] = v <= 0.04045 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4 end
+local function ell(c) for _ in next, NOJIT do end
+    local y = 0.2126 * LIN[c[1]] + 0.7152 * LIN[c[2]] + 0.0722 * LIN[c[3]]
+    return y > 0 and y ^ (1 / 2.2) or 0
+end
+local LMASK_GUESS = 0.6
+local function q255(x) for _ in next, NOJIT do end return floor(clamp01(x) * 255 + 0.5) end
+
 -- the piece's colour rule over one rect of its texture: the sheet S's u0..u1, v0..v1 drawn at x, y, w, h (gutters gl gr gt gb)
 local function paintRect(self, sp, S, x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1) for _ in next, NOJIT do end
     local opaque = sp.kind == "solid"
-    if sp.car then
+    if sp.car and opaque then
+        -- base = lerp(k v1, r1 t.rgb, t.a) as below; alpha = the reflection mask (above)
+        local F = self.look.floor
+        local lm = sp.t and sp.t.lmask
+        render.overrideBlend(true, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
+        render.setRGBA(sp.fill[1], sp.fill[2], sp.fill[3], q255(lm and F or F + (1 - F) * ell(sp.fill)))
+        render.drawRectFast(x - gl, y - gt, w + gl + gr, h + gt + gb)
+        bind(self, S)
+        if lm then
+            -- (t.a was 1 in the game: r1 t.rgb over all; then alpha += (1 - floor) l(t) l(r1))
+            render.overrideBlend(true, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD)
+            render.setRGBA(sp.mul[1], sp.mul[2], sp.mul[3], 255)
+            coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
+            render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ONE, BLEND.ONE, BLENDFUNC.ADD)
+            render.setRGBA(255, 255, 255, q255((1 - F) * ell(sp.mul)))
+            coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
+        else
+            render.overrideBlend(true, BLEND.SRC_ALPHA, BLEND.ONE_MINUS_SRC_ALPHA, BLENDFUNC.ADD, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD)
+            render.setRGBA(sp.mul[1], sp.mul[2], sp.mul[3], 255)
+            coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
+            -- alpha = lerp(the paint's mask, the guess for the texture, t.a)
+            render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ZERO, BLEND.ONE_MINUS_SRC_ALPHA, BLENDFUNC.ADD)
+            render.setRGBA(255, 255, 255, 255)
+            coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
+            render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ONE, BLEND.ONE, BLENDFUNC.ADD)
+            render.setRGBA(255, 255, 255, q255(F + (1 - F) * ell(sp.mul) * LMASK_GUESS))
+            coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
+        end
+    elseif sp.car then
         -- base = lerp(k v1, r1 t.rgb, t.a): the paint, then the texture over it by its own alpha
         render.overrideBlend(true, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
-        render.setRGBA(sp.fill[1], sp.fill[2], sp.fill[3], opaque and 255 or 0)
+        render.setRGBA(sp.fill[1], sp.fill[2], sp.fill[3], 0)
         render.drawRectFast(x - gl, y - gt, w + gl + gr, h + gt + gb)
         bind(self, S)
         render.overrideBlend(true, BLEND.SRC_ALPHA, BLEND.ONE_MINUS_SRC_ALPHA, BLENDFUNC.ADD, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD)
         render.setRGBA(sp.mul[1], sp.mul[2], sp.mul[3], 255)
         coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
-        if not opaque then
-            -- alpha = t.a v1.w, the colour kept
-            render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
-            render.setRGBA(255, 255, 255, sp.a)
-            coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
-        end
+        -- alpha = t.a v1.w, the colour kept
+        render.overrideBlend(true, BLEND.ZERO, BLEND.ONE, BLENDFUNC.ADD, BLEND.ONE, BLEND.ZERO, BLENDFUNC.ADD)
+        render.setRGBA(255, 255, 255, sp.a)
+        coverRect(x, y, w, h, gl, gr, gt, gb, u0, v0, u1, v1)
     else
         -- tex x colour (alpha x opacity)
         bind(self, S)
