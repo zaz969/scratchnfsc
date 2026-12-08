@@ -29,13 +29,14 @@ function M.new(o) for _ in next, NOJIT do end
         cached = 0, cachedFiles = 0, sent = 0, hit = 0 }, M)
 end
 
--- the file's bytes, nil while it downloads, false once it failed. prio: see the header
-function M:get(F, prio) for _ in next, NOJIT do end
+-- the file's bytes, nil while it downloads, false once it failed. prio: see the header; quiet: a failure isn't said
+-- (an optional file)
+function M:get(F, prio, quiet) for _ in next, NOJIT do end
     local s = self.store[F]
     if s then return s end
     if self.failed[F] then return false end
     local e = self.ent[F]
-    if not e then self:open(F, prio or 0)
+    if not e then self:open(F, prio or 0, quiet)
     elseif (prio or 0) < e.prio then
         e.prio = prio or 0
         for _, j in ipairs(self.queue) do for _ in next, NOJIT do end if j.F == F then j.prio = e.prio end end
@@ -43,10 +44,10 @@ function M:get(F, prio) for _ in next, NOJIT do end
     return nil
 end
 
-function M:open(F, prio) for _ in next, NOJIT do end
+function M:open(F, prio, quiet) for _ in next, NOJIT do end
     local dir, name = string.match(F, "^(.*/)([^/]+)$")
     if not dir then dir, name = "", F end
-    local e = { F = F, dir = dir, name = name, prio = prio, fresh = {}, bad = 0 }
+    local e = { F = F, dir = dir, name = name, prio = prio, fresh = {}, bad = 0, quiet = quiet }
     self.ent[F] = e
     local m = self.mf[dir]
     if m == nil then
@@ -96,10 +97,11 @@ function M:dropJobs(F) for _ in next, NOJIT do end
 end
 
 function M:fail(F, why) for _ in next, NOJIT do end
+    local e = self.ent[F]
     self.failed[F] = true
     self.ent[F] = nil
     self:dropJobs(F)
-    self.o.say(F .. " didn't download: " .. tostring(why))
+    if not (e and e.quiet) then self.o.say(F .. " didn't download: " .. tostring(why)) end
 end
 
 function M:finish(e, body) for _ in next, NOJIT do end

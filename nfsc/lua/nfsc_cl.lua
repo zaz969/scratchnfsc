@@ -1100,6 +1100,21 @@ local function bodyTick(rend, vw) for _ in next, NOJIT do end
         state.poseCur = poseOf(M)
         -- bits 1 | 2 | 4 are the headlights: the player's switch, not the packet's
         local lights = bit.band(rend.pkt and rend.pkt.lightsOn or 0, bit.bnot(7))
+        -- the car's baked light (tools/bake_ao.py), optional: ao/<car>.json; a car without one stays as it is (its 404
+        -- is quiet). The owner's local copy is looked for once.
+        if not state.bakeDone then
+            local F = "ao/" .. state.car .. ".json"
+            local s = state.arrived[F]
+            if not s and not state.bakeLocal then state.bakeLocal = true; s = localFile(F) end
+            if not s then
+                local r = dl:get(F, 1, true)
+                if r == false then state.bakeDone = true elseif r then s = r end
+            end
+            if s and U.mayBig("json", #s) then
+                state.bakeDone, state.arrived[F] = true, nil
+                state.body:setBake(U.big("json", #s, json.decode, s, true))
+            end
+        end
         state.body:think(list, M, state.pivot, headOn() and bit.bor(lights, 7) or lights)
         state.bodyWork = not state.body.settled
     end
@@ -1363,6 +1378,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         do for _ in next, NOJIT do end local X = state.phys.camera.exe
             CAM.setTables({ consts = X.consts, asin_tbl = X.asin_tbl, asin_levels = X.asin_levels, atan0 = state.phys.exe.atan0 }) end
         state.body = Body.new(dat, { units = UNITS, name = state.car, cubemap = CONFIG.CUBEMAP, reflect = CONFIG.REFLECT, gloss = CONFIG.GLOSS })
+        state.bakeDone, state.bakeLocal = nil, nil
         state.arrived[state.car .. ".json"], state.arrived[state.car .. ".dat"] = nil, nil
         makeCar()
         state.parts = Parts.new(state.body, state.car, function(f) for _ in next, NOJIT do end

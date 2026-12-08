@@ -35,6 +35,7 @@ local POS_K = 1 / 4096            -- export_chip.py: int16 positions at 1/4096 m
 
 -- Starfall's material flags (playbook 5.3)
 local F_ADDITIVE, F_ALPHATEST, F_NOCULL, F_TRANSLUCENT = 128, 256, 8192, 2097152
+local F_VERTEXCOLOR = 16          -- (the baked light: vertices without a colour are white)
 
 local Body = {}
 Body.__index = Body
@@ -63,6 +64,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.rtLive = 1
     self.mats = {}                                         -- material key -> user material
     self.dynMats = {}                                      -- page material key with a G-menu paint finish -> its source
+    self.matFlags = {}                                     -- material -> its $flags
     self.sets = {}                                         -- built mesh sets by signature
     self.holos = {}
     self.meshes = {}
@@ -751,7 +753,9 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     self.matN = (self.matN or 0) + 1
     if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin, self.cube) end
     if sp.dyn and string.find(key, "~dyn:", 1, true) then self.dynMats[key] = sp.dyn end
-    m:setInt("$flags", KIND_FLAGS[sp.kind])
+    local flags = KIND_FLAGS[sp.kind] + (self.bake and F_VERTEXCOLOR or 0)
+    m:setInt("$flags", flags)
+    self.matFlags[m] = flags
     if sp.kind == "test" then m:setFloat("$alphatestreference", sp.ref / 255) end
     if sp.direct then
         local S = self:sheet(sp.t.sheet)
@@ -804,7 +808,8 @@ local function decodeTables() for _ in next, NOJIT do end
     end
     POS16, UV16 = P, T
 end
-local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
+-- ao: the draw's baked light, one byte a vertex (tools/bake_ao.py; nil: none), as the vertex colour
+local function addDraw(self, list, d, sp, R, ao) for _ in next, NOJIT do end
     if not UV16 then decodeTables() end
     local U_ = self.units
     local src = d.src or self                              -- a part's draw reads its own file
@@ -886,6 +891,7 @@ local function addDraw(self, list, d, sp, R) for _ in next, NOJIT do end
         verts[i] = { pos = Vector((x * r1 + y * r5 + z * r9 + t1) * U_, (x * r2 + y * r6 + z * r10 + t2) * U_, (x * r3 + y * r7 + z * r11 + t3) * U_),
             normal = Vector(nx * r1 + ny * r5 + nz * r9, nx * r2 + ny * r6 + nz * r10, nx * r3 + ny * r7 + nz * r11),
             u = u0 + u * us, v = v0 + v * vs }
+        if ao then local a = byte(ao, i) or 255; verts[i].color = Color(a, a, a, 255) end
         if i % 200 == 0 then coroutine.yield() end
     end
     local n = #list
@@ -970,6 +976,7 @@ local function drawPieces(self, e, md, d) for _ in next, NOJIT do end
     end
     return out
 end
+Body._addDraw, Body._drawPieces = addDraw, drawPieces   -- (tools/bake_ao.py's dump in the mock)
 
 -- the coroutine body: every non-moving entry merged into groups in the body pivot's frame (Md), every moving entry
 -- (wheels, brakes) its own groups in model space, placed by render matrix each frame
@@ -1022,8 +1029,11 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
                     g.hk, g.gk = hk, gk
                     if morph ~= "" then dirtyG[g] = true end
                     local c = cks[g]; if not c then c = {}; cks[g] = c end
-                    c[#c + 1] = ek .. "#" .. di .. "#" .. pieceId(P.sp)
-                    plan[#plan + 1] = { g, d, P.sp, R }
+                    -- the baked light of a fixed draw (tools/bake_ao.py key: slot:model:wheel:dual:tip:draw)
+                    local ao = (not moving) and self.bake and self.bake[e.slot .. ":" .. e.model .. ":" .. (e.wheel or "") .. ":" ..
+                        (e.dual or "") .. ":" .. (e.tip or "") .. ":" .. di] or nil
+                    c[#c + 1] = ek .. "#" .. di .. "#" .. pieceId(P.sp) .. (ao and "#ao" or "")
+                    plan[#plan + 1] = { g, d, P.sp, R, ao }
                 end
             end
         end
@@ -1043,7 +1053,7 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
     for _, gs in ipairs({ set.groups }) do for _ in next, NOJIT do end for _, g in pairs(gs) do for _ in next, NOJIT do end keep[g] = oldOf(g) end end
     for _, mv in pairs(set.moving) do for _ in next, NOJIT do end for _, g in pairs(mv.groups) do for _ in next, NOJIT do end keep[g] = oldOf(g) end end
     for _, it in ipairs(plan) do for _ in next, NOJIT do end
-        if not keep[it[1]] then addDraw(self, it[1].list, it[2], it[3], it[4]) end
+        if not keep[it[1]] then addDraw(self, it[1].list, it[2], it[3], it[4], it[5]) end
     end
     local function finish(groups) for _ in next, NOJIT do end
         for _, g in pairs(groups) do for _ in next, NOJIT do end
@@ -1052,7 +1062,7 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
             if og and oldOf(g) then
                 for i, m in ipairs(og.meshes) do for _ in next, NOJIT do end g.meshes[i] = m; self.meshRef[m] = self.meshRef[m] + 1 end
             else
-                if og then for _, it in ipairs(plan) do for _ in next, NOJIT do end if it[1] == g then addDraw(self, g.list, it[2], it[3], it[4]) end end end
+                if og then for _, it in ipairs(plan) do for _ in next, NOJIT do end if it[1] == g then addDraw(self, g.list, it[2], it[3], it[4], it[5]) end end end
                 makeMeshes(self, g.list, g.meshes)
             end
             g.list = nil
@@ -1301,6 +1311,25 @@ function Body:invalidate() for _ in next, NOJIT do end
     end
 end
 
+-- the car's baked light arrived (tools/bake_ao.py: {key: hex, one byte a vertex}): the sets are built again with it
+-- as vertex colours. CHIP LOOK CHOICE (user 2026-12-07), not the game's: the stock car's own shape at rest, so parts
+-- and Autosculpt keep the stock values where their draws match (a swapped part's draws have other keys: no bake)
+function Body:setBake(t) for _ in next, NOJIT do end
+    local b = {}
+    for k, hex in pairs(t) do for _ in next, NOJIT do end
+        b[k] = (string.gsub(hex, "%x%x", function(h) for _ in next, NOJIT do end return string.char(tonumber(h, 16)) end))
+    end
+    self.bake = b
+    for _, m in pairs(self.mats) do for _ in next, NOJIT do end
+        local flags = self.matFlags[m]
+        if flags and band(flags, F_VERTEXCOLOR) == 0 then
+            self.matFlags[m] = flags + F_VERTEXCOLOR
+            m:setInt("$flags", flags + F_VERTEXCOLOR); m:recompute()
+        end
+    end
+    self:invalidate()
+end
+
 -- out of sight (a far watcher, Phase 14): the shown set's holograms go, its meshes stay cached; think shows it again
 function Body:hide() for _ in next, NOJIT do end
     if self.current then self:dropHolos(self.current); self.current = nil end
@@ -1315,7 +1344,7 @@ function Body:destroy() for _ in next, NOJIT do end
     if self.copy then self.copy:destroy() end
     for _, name in pairs(self.rt[1]) do for _ in next, NOJIT do end pcall(render.destroyRenderTarget, name) end
     self.holos, self.meshes, self.mats, self.sets, self.current, self.meshRef = {}, {}, {}, {}, nil, {}
-    self.dynMats, self.matN = {}, 0
+    self.dynMats, self.matN, self.matFlags = {}, 0, {}
 end
 
 return Body
