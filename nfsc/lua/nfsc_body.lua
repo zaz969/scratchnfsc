@@ -741,6 +741,36 @@ local KIND_FLAGS = { solid = F_NOCULL, test = F_NOCULL + F_ALPHATEST, blend = F_
 -- own (its image's texture, the colour as $color2)
 -- (a page material per finish too: "~" the finish key, or "~dyn:" the paint source, whose finish follows the G menu's
 -- paint (Body:recolour); past FIN_MAT_CAP materials a new fixed finish shares the plain material)
+-- (diagnosis, once a session for the chip owner: which cubemap paths GMod keeps in $envmap, set two ways, on one scratch
+-- material made before the car's (the owner's 40-material cap). Remove with the other diagnostic once reflections work.)
+function Body:probeEnvmap() for _ in next, NOJIT do end
+    local ok, m = pcall(material.create, "VertexLitGeneric")
+    if not ok then print("[nfsc] envmap probe: no material (" .. tostring(m) .. ")"); return end
+    local function tex() for _ in next, NOJIT do end local o, t = pcall(m.getTexture, m, "$envmap"); return o and tostring(t) or "err" end
+    local function has(p) for _ in next, NOJIT do end local o, e = pcall(file.existsInGame, p); return o and (e and "y" or "n") or "?" end
+    local okH, hdr = pcall(convar.getInt, "mat_hdr_level")
+    print("[nfsc] envmap probe (mat_hdr_level " .. (okH and tostring(hdr) or "?") .. "; map " .. tostring(game.getMap()) .. "):")
+    local seen, list = {}, { self.look.cube, "shadertest/shadertest_env", "hlmv/cubemap", "editor/cubemap", "shadertest/cubemap",
+        "dev/dev_envcubemap", "engine/defaultcubemap", "env_cubemap", "null-bumpmap" }
+    for _, c in ipairs(list) do for _ in next, NOJIT do end
+        if not seen[c] then
+            seen[c] = true
+            local r = {}
+            pcall(m.setUndefined, m, "$envmap"); m:recompute()
+            local okT, eT = pcall(m.setTexture, m, "$envmap", c)
+            r[1] = "setTexture " .. (okT and tex() or ("err " .. tostring(eT)))
+            m:recompute(); r[2] = "+recompute " .. tex()
+            pcall(m.setUndefined, m, "$envmap"); m:recompute()
+            local okS, eS = pcall(m.setString, m, "$envmap", c)
+            r[3] = "setString " .. (okS and tex() or ("err " .. tostring(eS)))
+            m:recompute(); r[4] = "+recompute " .. tex()
+            print(string.format("[nfsc]   %q: %s | vtf %s hdr %s", c, table.concat(r, ", "),
+                has("materials/" .. c .. ".vtf"), has("materials/" .. c .. ".hdr.vtf")))
+        end
+    end
+    m:destroy()
+end
+
 function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     local key
     fin = sp.dyn and sp.fin or fin
@@ -755,6 +785,7 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     end
     local m = self.mats[key]
     if m then return m, key end
+    if not Body.envProbed and player() == owner() then Body.envProbed = true; self:probeEnvmap() end
     m = material.create("VertexLitGeneric")
     self.matN = (self.matN or 0) + 1
     if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin, self.look) end
