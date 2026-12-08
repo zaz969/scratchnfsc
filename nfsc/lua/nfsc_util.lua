@@ -183,6 +183,35 @@ function U.slice(max) for _ in next, NOJIT do end
     end
     return max < l * 4 and max or l * 4
 end
+-- ------------------------------------------------------------------ pushing GMod's garbage collector
+-- A chip can't call collectgarbage. GMod's (incremental) collector advances only as Lua allocates, and Starfall's CPU
+-- check (every 2000 VM instructions of chip code) runs collectgarbage("step", 100) while the heap is over sf_ram_max_cl.
+-- An idle chip does neither, so a respawned instance's predecessor stays uncollected. gcNudge spends up to budget s
+-- making throwaway 64 KB strings (GC debt: the collector does ~2x their size in work) while the heap is under ceiling
+-- (kB), else a plain loop (Starfall's checks only). Returns ramUsed() (nil where the builtin is missing).
+local GC_PAD = string.rep("\0", 65536)
+local GC_BYTES = 24 * 1048576                              -- at most this much thrown away per call
+local gcN, gcSink = 0, nil
+function U.gcNudge(budget, ceiling) for _ in next, NOJIT do end
+    local ru = ramUsed
+    if not ru then return nil end
+    local r = ru()
+    if not budget or budget <= 0 then return r end
+    local t1 = timer.systime() + budget
+    local bytes, x = 0, 0
+    repeat for _ in next, NOJIT do end
+        if bytes < GC_BYTES and (not ceiling or r < ceiling) then
+            for _ = 1, 4 do for _ in next, NOJIT do end gcN = gcN + 1; gcSink = GC_PAD .. gcN end
+            bytes = bytes + 4 * 65536
+            r = ru()
+        else
+            for i = 1, 400 do for _ in next, NOJIT do end x = x + i end
+        end
+    until timer.systime() >= t1
+    gcSink = nil
+    return ru()
+end
+
 -- the cheap hand-over of a wanted look (the heavy work after it is paced by U.slice): only held back near the quota
 function U.room() for _ in next, NOJIT do end return U.left() > 0 or cpuTotalAverage() < STARVE_CAP * cpuMax() end
 function U.mayBig(kind, units) for _ in next, NOJIT do end

@@ -282,6 +282,7 @@ end
 
 function H:destroy() for _ in next, NOJIT do end
     if self.rt then pcall(render.destroyRenderTarget, self.rt) end
+    for _, e in pairs(self.mats or {}) do for _ in next, NOJIT do end if e and e.m then pcall(e.m.destroy, e.m) end end   -- (engine-side textures)
     self.mats, self.polys, self.lastPolys, self.batch = {}, {}, nil, nil
 end
 

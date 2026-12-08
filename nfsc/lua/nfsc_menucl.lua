@@ -177,6 +177,8 @@ function M.loader(dat) for _ in next, NOJIT do end
         return false
     end }
 end
+-- the chip is going: the shared tables (and the menu.dat they hold) let go
+function M.release() for _ in next, NOJIT do end shared, building = nil, nil end
 local function sharedOf(dat) for _ in next, NOJIT do end
     if shared and shared.dat == dat then return shared end
     local L = M.loader(dat)

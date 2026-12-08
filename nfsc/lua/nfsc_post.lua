@@ -57,6 +57,15 @@ function P:load() for _ in next, NOJIT do end
     return true
 end
 
+-- the chip is going: its materials go now, not when Starfall gets to them
+function P:destroy() for _ in next, NOJIT do end
+    for _, k in ipairs({ "flareMat", "vigMat" }) do for _ in next, NOJIT do end
+        local m = self[k]
+        if m then pcall(m.destroy, m); self[k] = nil end
+    end
+    self.ready, self.data, self.list = false, nil, {}
+end
+
 -- 0x46DB70 bRandom float on the shared seed [0xA4D3D0]
 local function u32(x) for _ in next, NOJIT do end return x % 4294967296 end
 function P:randFloat(n) for _ in next, NOJIT do end

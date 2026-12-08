@@ -559,7 +559,8 @@ local function closeMenu() for _ in next, NOJIT do end
     end
 end
 -- the jobs: one a frame while the CPU allows, at least one every JOB_WAIT s
-local RAM_LOAD, RAM_WAIT = 0.7, 30                         -- the car loads below this share of the RAM limit, or after this many s
+local RAM_LOAD, RAM_WAIT = 0.7, 15                         -- the car loads below this share of the RAM limit, or after this many s
+local RAM_STALL = 6                                        -- s without a 1% fall while nudging: what is left is live, load
 local JOB_WAIT = 0.5
 local JOB_STARVE = 5                                       -- s: a job that never got room goes ahead only with headroom
 local function carBusy() for _ in next, NOJIT do end
@@ -1286,6 +1287,10 @@ local function unloadCar() for _ in next, NOJIT do end
     for f in pairs(state.arrived) do for _ in next, NOJIT do end
         if string.sub(f, 1, 6) == "parts/" or f == "vinyl/" .. old .. ".json" then state.arrived[f] = nil end
     end
+    -- the old car's files still downloading would land in state.arrived and stay there: dropped with their requests
+    dl:forget(state.car .. ".json"); dl:forget(state.car .. ".dat"); dl:forget("vinyl/" .. old .. ".json")
+    dl:forget("parts/" .. state.car .. "/", true)
+    if state.snd then pcall(state.snd.stopCar, state.snd) end
     state.phys, state.stockPhys, state.body, state.parts, state.pivot = nil, nil, nil, nil, nil
     state.proxy, state.rend, state.info, state.timer = nil, nil, nil, nil
     state.sim, state.rendDriver, state.cam, state.rcam, state.rsim = nil, nil, nil, nil, nil
@@ -1295,11 +1300,25 @@ local function unloadCar() for _ in next, NOJIT do end
     state.lightMode = 0
     state.poseCur, state.posePrev, state.camCur, state.camPrev = nil, nil, nil, nil
     state.bodyWork, state.partsSaid, state.far = false, nil, false
-    state.ramWait, state.ramSaid = nil, nil                -- (the next car waits for the old one's garbage too)
+    state.ramW, state.ramOK = nil, false                   -- (the next car waits for the old one's garbage too)
     view = nil
     state.placeNew = true
     loaded = false
 end
+-- the chip is going (removed, re-uploaded, its owner left): everything let go at once instead of whenever Starfall gets
+-- to it: the car (meshes, materials, render targets, holograms), sounds, the menu's shared tables, every downloaded file;
+-- then one bounded GC push so the collector is already working through it when the next instance starts
+hook.add("removed", "nfsc_cl", function() for _ in next, NOJIT do end
+    if loaded or state.body or state.menu then pcall(unloadCar) end
+    if state.snd then pcall(state.snd.destroy, state.snd) end
+    if state.post then pcall(state.post.destroy, state.post) end
+    for _, m in pairs(state.fx.mats) do for _ in next, NOJIT do end pcall(m.destroy, m) end
+    state.fx = { mats = {} }
+    if Menu then pcall(Menu.release) end
+    pcall(dl.clear, dl)
+    state.carList, state.carLabels, state.levelsCache, state.save, state.recBlob = nil, nil, nil, nil, nil
+    pcall(U.gcNudge, U.slice(0.005))
+end)
 -- Other players seated in the car: their model sticks out of the roof (the car is drawn as a mesh, the seat is an
 -- invisible prop), so it is hidden on this client while they sit. Starfall allows setNoDraw on a player only for the
 -- chip's owner's own client (any player) or for the chip owner's model (any client); where it is refused the seated
@@ -1325,9 +1344,45 @@ local function hideRiders() for _ in next, NOJIT do end
         end
     end
 end
+-- GMod's whole Lua heap near Starfall's RAM limit: its CPU check then runs a GC step inside our hooks at every check, on
+-- our CPU time, and its RAM average kills the chip once it passes sf_ram_max_cl. Before a car loads (chip start, car
+-- change) the chip waits for the last instance's / car's garbage, pushing the collector itself (U.gcNudge: an idle wait
+-- would collect next to nothing). It stops at RAM_LOAD of the limit, when the heap stops falling (RAM_STALL: live
+-- memory, nothing to wait for), or after RAM_WAIT s. state.ramOK: the car may load. Runs every think until then, also
+-- before the server's setup arrives.
+-- The limit: Starfall's ramMax() (sf_ram_max_cl); on 32-bit GMod Starfall also caps it at 95% of 1.2 GB. A heap past
+-- 1.2 GB proves x64 (32-bit Starfall would have stopped the chip), and x64's hard limit is 16 GB.
+local function ramStep() for _ in next, NOJIT do end
+    if state.ramOK then return end
+    if not (ramUsed and ramMax) then state.ramOK = true; return end
+    local now, used = timer.realtime(), ramUsed()
+    if used > 1200000 then state.x64 = true end
+    local limit = state.x64 and ramMax() or math.min(ramMax(), 1140000)
+    local target = RAM_LOAD * limit
+    local w = state.ramW
+    if not w then
+        if used <= target then state.ramOK = true; return end
+        w = { t0 = now, start = used, low = used, lowAt = now }
+        state.ramW = w
+        say(string.format("waiting for Lua memory to free up (%d of %d MB) before loading", floor(used / 1024), floor(limit / 1024)))
+    end
+    local why
+    if used <= target then why = "freed"
+    elseif now - w.t0 >= RAM_WAIT then why = "gave up waiting"
+    elseif now - w.lowAt >= RAM_STALL then why = "the rest is live memory, not garbage" end
+    if not why then
+        -- throwaway allocations only up to 32 MB above where the wait started (never a net rise from the nudge)
+        local r = U.gcNudge(U.slice(0.003), w.start + 32768) or used
+        if r < w.low * 0.99 then w.low, w.lowAt = r, now end
+        return
+    end
+    say(string.format("Lua memory %d -> %d MB in %.1f s (%s): loading", floor(w.start / 1024), floor(used / 1024), now - w.t0, why))
+    state.ramOK = true
+end
 local REOPEN_WAIT = 60                                     -- s: how long a chosen car may take to load and reopen the menu
 hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     hideRiders()
+    if not loaded then ramStep() end
     if not state.car or not state.origin then return end
     U.report()
     local t0 = timer.systime()
@@ -1354,20 +1409,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
             if state.driver == me or owning() then prefetch("menu.dat", 2); prefetch("cars.json", 2) end
         end
         if state.loadAfter and timer.realtime() < state.loadAfter then return end
-        -- GMod's whole Lua heap near Starfall's RAM limit (sf_ram_max_cl, at most 95% of 1.2 GB on 32-bit): its CPU check
-        -- then runs a GC step inside our hooks at every check, on our CPU time. A respawned chip waits (up to RAM_WAIT s)
-        -- for the last instance's garbage to go before it loads
-        if ramUsed and ramMax then
-            local limit = math.min(ramMax(), 1140000)
-            state.ramWait = state.ramWait or timer.realtime()
-            if ramUsed() > RAM_LOAD * limit and timer.realtime() - state.ramWait < RAM_WAIT then
-                if not state.ramSaid then
-                    state.ramSaid = true
-                    say(string.format("waiting for Lua memory to free up (%d of %d MB) before loading", math.floor(ramUsed() / 1024), math.floor(limit / 1024)))
-                end
-                return
-            end
-        end
+        if not state.ramOK then return end                -- (ramStep: the old garbage first)
         local pj = want(state.car .. ".json")
         local dat = want(state.car .. ".dat")
         if not (pj and dat) then return end

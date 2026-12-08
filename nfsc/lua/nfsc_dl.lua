@@ -96,6 +96,23 @@ function M:dropJobs(F) for _ in next, NOJIT do end
     for k = #q, n + 1, -1 do for _ in next, NOJIT do end q[k] = nil end
 end
 
+-- files no longer wanted (the old car's after a car change): every file named F, or starting with F when prefix is
+-- true, loses its queued requests, its entry and its bytes (a request still in flight finds no entry and is dropped)
+function M:forget(F, prefix) for _ in next, NOJIT do end
+    local n = #F
+    local function hit(f) for _ in next, NOJIT do end return f ~= nil and (f == F or (prefix and string.sub(f, 1, n) == F)) end
+    for f in pairs(self.ent) do for _ in next, NOJIT do end if hit(f) then self.ent[f] = nil end end
+    for f in pairs(self.store) do for _ in next, NOJIT do end if hit(f) then self.store[f] = nil end end
+    local q, k = self.queue, 0
+    for i = 1, #q do for _ in next, NOJIT do end local j = q[i]; if not hit(j.F) then k = k + 1; q[k] = j end end
+    for i = #q, k + 1, -1 do for _ in next, NOJIT do end q[i] = nil end
+end
+-- the chip is going: nothing more is fetched or kept
+function M:clear() for _ in next, NOJIT do end
+    self.ent, self.queue, self.writes, self.mf = {}, {}, {}, {}
+    for f in pairs(self.store) do for _ in next, NOJIT do end self.store[f] = nil end
+end
+
 function M:fail(F, why) for _ in next, NOJIT do end
     local e = self.ent[F]
     self.failed[F] = true
