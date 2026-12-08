@@ -1420,7 +1420,8 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
         do for _ in next, NOJIT do end local X = state.phys.camera.exe
             CAM.setTables({ consts = X.consts, asin_tbl = X.asin_tbl, asin_levels = X.asin_levels, atan0 = state.phys.exe.atan0 }) end
         state.body = Body.new(dat, { units = UNITS, name = state.car, cubemap = CONFIG.CUBEMAP, reflect = CONFIG.REFLECT, gloss = CONFIG.GLOSS,
-            fresnel = CONFIG.FRESNEL, envFresnel = CONFIG.ENV_FRESNEL })
+            fresnel = CONFIG.FRESNEL, envFresnel = CONFIG.ENV_FRESNEL, paintReflect = CONFIG.PAINT_REFLECT, rim = CONFIG.RIM,
+            rimExp = CONFIG.RIM_EXP })
         state.bakeDone, state.bakeLocal = nil, nil
         state.arrived[state.car .. ".json"], state.arrived[state.car .. ".dat"] = nil, nil
         makeCar()

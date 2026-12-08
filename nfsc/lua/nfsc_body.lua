@@ -53,8 +53,10 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.base = base                                      -- payload offset 0 = byte base + 1
     self.body = self.head.body
     self.units = opts.units
-    self.look = { cube = opts.cubemap or "matsys_regressiontest/cubemap", fres = opts.fresnel or { 0, 1, 0 }, envFresnel = opts.envFresnel or 0 }
-    self.finK = { env = opts.reflect or 1, spec = opts.gloss or 1 }   -- (CONFIG.REFLECT / CONFIG.GLOSS)
+    self.look = { cube = opts.cubemap or "matsys_regressiontest/cubemap", fres = opts.fresnel or { 1, 1, 1 }, envFresnel = opts.envFresnel or 0,
+        rim = opts.rim or 0, rimExp = opts.rimExp or 4 }
+    -- (CONFIG.REFLECT / CONFIG.PAINT_REFLECT / CONFIG.GLOSS)
+    self.finK = { env = opts.reflect or 1, envPaint = opts.paintReflect or opts.reflect or 1, spec = opts.gloss or 1 }
     self.tag = opts.name or self.head.car
     self.sheets = {}                                       -- sheet index (0-based) -> {path, image, copy material}
     self.pieces = {}                                       -- piece key -> {tex, col..., page, x, y, w, h, g}
@@ -304,8 +306,13 @@ local function finishOf(c, effect, K) for _ in next, NOJIT do end
     local env, spec, any = {}, {}, false
     for i = 1, 3 do for _ in next, NOJIT do end
         -- (rounded before CONFIG's scales: the scales don't change how many finishes there are)
-        env[i] = q(ENV_SCALE * 2 * (c.cvEnvmapMin[i] + c.cvEnvmapRange[i] * fe)) * K.env
+        env[i] = q(ENV_SCALE * 2 * (c.cvEnvmapMin[i] + c.cvEnvmapRange[i] * fe))
         spec[i] = q(SPEC_SCALE * (c.cvSpecularMin[i] + c.cvSpecularRange[i] * 0.5)) * K.spec
+    end
+    -- a glossy finish (paint) reflects by CONFIG.PAINT_REFLECT, one without gloss (chrome, glass) by CONFIG.REFLECT
+    local ke = (spec[1] + spec[2] + spec[3] > 0) and K.envPaint or K.env
+    for i = 1, 3 do for _ in next, NOJIT do end
+        env[i] = env[i] * ke
         any = any or env[i] > 0 or spec[i] > 0
     end
     if not any then return nil end
@@ -344,12 +351,19 @@ local function applyFinish(m, f, look) for _ in next, NOJIT do end
             -- scales the phong, and the envmap by $envmapfresnel (the phong path only; web/gmodsim models both)
             m:setVector("$phongfresnelranges", Vector(look.fres[1], look.fres[2], look.fres[3]))
             m:setFloat("$envmapfresnel", look.envFresnel)
+            -- GMod ignores $envmapfresnel: the rim light (Fresnel ^ 4 x the ambient cube, + the lights by
+            -- $rimlightexponent; the phong path only) gives the paint its brighter edges instead
+            m:setInt("$rimlight", look.rim > 0 and 1 or 0)
+            m:setFloat("$rimlightboost", look.rim)
+            m:setFloat("$rimlightexponent", look.rimExp)
         else
             m:setInt("$phong", 0)
+            m:setInt("$rimlight", 0)
         end
     else
         m:setUndefined("$envmap")
         m:setInt("$phong", 0)
+        m:setInt("$rimlight", 0)
     end
 end
 Body.finishOf = finishOf

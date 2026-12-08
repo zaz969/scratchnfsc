@@ -54,12 +54,18 @@ local DEFAULTS = {
     -- (gm_construct's are 32 x 32, gm_flatgrass's 256). Look choices tuned in web/gmodsim (2026-12-07):
     CUBEMAP = "matsys_regressiontest/cubemap",             -- (HL2 base, 512: neutral overcast sky, black floor. shadertest_env
                                                            -- / hlmv / editor are one brown dusk desert: streaky orange paint)
-    REFLECT = 0.12,                                        -- cubemap reflection strength, x the game's (this cube is ~10x the desert's light;
-                                                           -- 0.25 at facing 1.1 washed the paint out pale in GMod, 2026-12-08)
+    REFLECT = 0.12,                                        -- cubemap reflection strength of chrome / glass (finishes without gloss), x the
+                                                           -- game's (this cube is ~10x the desert's light)
+    PAINT_REFLECT = 0.035,                                 -- the same for paint (finishes with gloss). GMod ignores $envmapfresnel (seen
+                                                           -- 2026-12-08), so the reflection is as strong face-on as at the edges: kept near a
+                                                           -- real paint's face-on ~4%, else dark paint reads as chrome
+    RIM = 1,                                               -- $rimlightboost on paint: Source's Fresnel rim (the map's ambient light at grazing
+                                                           -- angles) stands in for the edge reflection
+    RIM_EXP = 8,                                           -- $rimlightexponent (the lights' rim highlight)
     GLOSS = 6,                                             -- highlight (phong) strength, x the first guess
     FRESNEL = { 0.25, 0.6, 1.0 },                          -- $phongfresnelranges: x facing, y middle, z grazing (1 1 1 = none). The
                                                            -- old 1.1 / 0.6 / 1.0 meant 1.1 x FACING: dark paint read as chrome
-    ENV_FRESNEL = 1,                                       -- $envmapfresnel: the reflection follows FRESNEL too (0 = flat)
+    ENV_FRESNEL = 1,                                       -- $envmapfresnel: the reflection follows FRESNEL too (0 = flat; no effect in GMod)
 }
 
 return function(choices) for _ in next, NOJIT do end
