@@ -339,7 +339,8 @@ local function applyFinish(m, f, look) for _ in next, NOJIT do end
             m:setFloat("$phongexponent", f.exp)
             m:setFloat("$phongboost", 1)
             m:setVector("$phongtint", Vector(f.spec[1], f.spec[2], f.spec[3]))
-            -- Source's Fresnel: ranges.y + (f >= 0 ? ranges.z : ranges.x) f, f = (1 - N.V)^2 - 0.5 (0 1 0: none); it
+            -- Source's Fresnel (SDK 2013 common_ps_fxc.h): f = (1 - N.V)^2, lerp(x, y, 2f) below 0.5, else lerp(y, z,
+            -- 2f - 1): x facing, z grazing (1 1 1: none); it
             -- scales the phong, and the envmap by $envmapfresnel (the phong path only; web/gmodsim models both)
             m:setVector("$phongfresnelranges", Vector(look.fres[1], look.fres[2], look.fres[3]))
             m:setFloat("$envmapfresnel", look.envFresnel)

@@ -54,10 +54,11 @@ local DEFAULTS = {
     -- (gm_construct's are 32 x 32, gm_flatgrass's 256). Look choices tuned in web/gmodsim (2026-12-07):
     CUBEMAP = "matsys_regressiontest/cubemap",             -- (HL2 base, 512: neutral overcast sky, black floor. shadertest_env
                                                            -- / hlmv / editor are one brown dusk desert: streaky orange paint)
-    REFLECT = 0.08,                                        -- cubemap reflection strength, x the game's (this cube is ~10x the desert's light;
-                                                           -- 0.25 washed the paint out pale in GMod, 2026-12-08)
+    REFLECT = 0.12,                                        -- cubemap reflection strength, x the game's (this cube is ~10x the desert's light;
+                                                           -- 0.25 at facing 1.1 washed the paint out pale in GMod, 2026-12-08)
     GLOSS = 6,                                             -- highlight (phong) strength, x the first guess
-    FRESNEL = { 1.1, 0.6, 1.0 },                           -- $phongfresnelranges (0.05 x facing .. 1.1 x grazing; 0 1 0 = none)
+    FRESNEL = { 0.25, 0.6, 1.0 },                          -- $phongfresnelranges: x facing, y middle, z grazing (1 1 1 = none). The
+                                                           -- old 1.1 / 0.6 / 1.0 meant 1.1 x FACING: dark paint read as chrome
     ENV_FRESNEL = 1,                                       -- $envmapfresnel: the reflection follows FRESNEL too (0 = flat)
 }
 
