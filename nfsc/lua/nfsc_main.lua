@@ -52,7 +52,7 @@ local DEFAULTS = {
     -- engine/defaultcubemap is black (32 x 32); HL2's base content has hlmv/cubemap (256, desert sky + horizon: visible
     -- reflections) and matsys_regressiontest/cubemap (512, bright overcast). A map's own: "maps/<map>/c<x>_<y>_<z>"
     -- (gm_construct's are 32 x 32, gm_flatgrass's 256). Look choices tuned in web/gmodsim (2026-12-07):
-    CUBEMAP = "hlmv/cubemap",
+    CUBEMAP = "shadertest/shadertest_env",                 -- (HL2 base, 256: desert sky + ground; user choice 2026-12-07)
     REFLECT = 3,                                           -- cubemap reflection strength, x the game's
     GLOSS = 6,                                             -- highlight (phong) strength, x the first guess
     FRESNEL = { 0.9, 0.6, 1.4 },                           -- $phongfresnelranges (0.15 x facing .. 1.3 x grazing; 0 1 0 = none)

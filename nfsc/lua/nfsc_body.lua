@@ -53,7 +53,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.base = base                                      -- payload offset 0 = byte base + 1
     self.body = self.head.body
     self.units = opts.units
-    self.look = { cube = opts.cubemap or "hlmv/cubemap", fres = opts.fresnel or { 0, 1, 0 }, envFresnel = opts.envFresnel or 0 }
+    self.look = { cube = opts.cubemap or "shadertest/shadertest_env", fres = opts.fresnel or { 0, 1, 0 }, envFresnel = opts.envFresnel or 0 }
     self.finK = { env = opts.reflect or 1, spec = opts.gloss or 1 }   -- (CONFIG.REFLECT / CONFIG.GLOSS)
     self.tag = opts.name or self.head.car
     self.sheets = {}                                       -- sheet index (0-based) -> {path, image, copy material}
