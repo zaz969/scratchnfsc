@@ -970,6 +970,10 @@ local function groupAdd(groups, key, mat, light, kind) for _ in next, NOJIT do e
 end
 
 -- the pieces of one model draw: one, or one per state of the light bit its texture follows
+-- CHIP DEVIATION (look, user 2026-12-08): the tyre draws (texture slot TIRE_STYLE01/02, bStringHash, before the
+-- table swaps, so ExtendedCustomization tyres count too) take no finish: the game's small specular, x CONFIG.GLOSS
+-- under Source's sun at exponent 2, read as glare over the whole rubber
+local RUBBER = { e4cea024 = true, e4cea025 = true }
 local function drawPieces(self, e, md, d) for _ in next, NOJIT do end
     local part = nil
     for _, p in ipairs(self.body.parts) do for _ in next, NOJIT do end if p.slot == e.slot then part = p; break end end
@@ -977,7 +981,7 @@ local function drawPieces(self, e, md, d) for _ in next, NOJIT do end
     local tex0 = d.tex and d.tex[1]
     if not tex0 then return {} end
     local c, dyn = constantsOf(self, md, d, e.swaps)
-    local fin = not dyn and finishOf(c, d.effect, self.finK) or nil
+    local fin = not dyn and not RUBBER[tex0] and finishOf(c, d.effect, self.finK) or nil
     local bit_ = lightBit(self, partTable, tex0)
     if not bit_ then
         local sp = self:piece(tableTexture(self, partTable, tex0, 0), c, d.effect, dyn)
