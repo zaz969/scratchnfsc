@@ -320,7 +320,7 @@ local function flakeLoad() for _ in next, NOJIT do end
     for k = 0, FLAKE_LEVELS - 1 do for _ in next, NOJIT do end
         if not F.tex[k] then
             local ok, b = pcall(want, FLAKE_FILE .. k .. ".png")
-            if not ok then F.ready = true; return end      -- (not hosted: flat paint, as before)
+            if not ok then F.ready = true; say("flake maps: " .. tostring(b)); return end   -- (flat paint, as before)
             if not b then return end
             local name = "nfsc_" .. string.match(FLAKE_FILE, "[^/]+$") .. k .. ".png"
             local path = file.existsTemp(name) or file.writeTemp(name, b)
@@ -1516,6 +1516,22 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     if state.info and hasPermission("file.writeTemp") and state.post:load() then state.post:setCar(state.info) end
     if state.info and hasPermission("file.writeTemp") and fxLoad() then fxAttach() end
     if state.body and hasPermission("file.writeTemp") then flakeLoad() end
+    -- DIAGNOSTIC (2026-12-09): the sparkle pass's state, once per car, the owner only, a while after it shows
+    if me == owner() and state.body and state.body.current and hasPermission("file.writeTemp") then
+        state.flakeSaid = state.flakeSaid or {}
+        local b = state.body
+        if not state.flakeSaid[b] then
+            b.flakeAt = b.flakeAt or timer.realtime() + 10
+            if timer.realtime() > b.flakeAt then
+                state.flakeSaid[b] = true
+                local n = 0; for _ in pairs(state.flake.tex) do for _ in next, NOJIT do end n = n + 1 end
+                local ok, r = pcall(b.flakeReport, b)
+                say("flakes: " .. n .. " maps" .. (state.flake.ready and "" or " (still loading)") .. ", " .. tostring(r))
+            end
+        end
+    elseif me == owner() and state.body and not hasPermission("file.writeTemp") and not state.flakePerm then
+        state.flakePerm = true; say("flakes: no file.writeTemp permission, so no flake maps")
+    end
     if load > LOAD_STOP and not controlling() then return end
     local tf = timer.systime()
     local ok, err = xpcall(frame, function(e, tb) for _ in next, NOJIT do end return tostring(e) .. "\n" .. tostring(tb or debug.traceback()) end)

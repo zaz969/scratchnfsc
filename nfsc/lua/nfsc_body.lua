@@ -1269,6 +1269,23 @@ function Body:flakeScales(dens) for _ in next, NOJIT do end
         end
     end
 end
+-- DIAGNOSTIC (flakes not seen in GMod, 2026-12-09; remove once they show): what the sparkle pass has, one line
+function Body:flakeReport() for _ in next, NOJIT do end
+    local out, holos = {}, 0
+    for _, h in ipairs(self.holos) do for _ in next, NOJIT do end if self.sparkHolo and self.sparkHolo[h] then holos = holos + 1 end end
+    for key, sm in pairs(self.sparks) do for _ in next, NOJIT do end
+        local m = self.mats[key]
+        local f = m and self.matFin[m]
+        local M = sm:getMatrix("$bumptransform")
+        out[#out + 1] = string.format("%s: fy %s lv %s exp %s phong %s tint %s bump %s scale %s",
+            string.sub(key, 1, 18), tostring(f and f.fy), tostring(f and f.flake), tostring(sm:getFloat("$phongexponent")),
+            tostring(sm:getInt("$phong")), tostring(sm:getVector("$phongtint")), tostring(sm:getTexture("$bumpmap")),
+            M and string.format("%.1f", M:getField(1, 1)) or "?")
+    end
+    local pc = self.body.ride_paint and self.body.ride_paint.constants
+    return string.format("style %s FLAKE %s, paint fy %s, %d sparkle holograms | %s", tostring(self.look.flakeStyle),
+        tostring(self.finK.flake), tostring(pc and pc.cvFlakes and pc.cvFlakes[2]), holos, table.concat(out, " | "))
+end
 -- a flake map arrived: the materials whose finish wants one take it
 function Body:refreshFlakes() for _ in next, NOJIT do end
     for m, f in pairs(self.matFin) do for _ in next, NOJIT do end
@@ -1299,6 +1316,7 @@ function Body:showSet(set, pivot) for _ in next, NOJIT do end
                 h2:setMeshMaterial(sm)
                 h2:setParent(parent)
                 h2:setRenderGroup(RENDERGROUP.TRANSLUCENT)
+                self.sparkHolo = self.sparkHolo or setmetatable({}, { __mode = "k" }); self.sparkHolo[h2] = true
                 self.holos[#self.holos + 1] = h2
                 made[#made + 1] = h2
             end
