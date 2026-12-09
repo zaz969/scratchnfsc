@@ -345,6 +345,8 @@ end
 local DEFAULT_CUBE = "matsys_regressiontest/cubemap"
 -- FLAKE_STYLE "game": the phong normal map is the flake map of the finish's level (once it has arrived) on the page's flake scale, else
 -- null-bumpmap (flat). Source's phong uses the bumped normal (SDK 2013 skin_ps20b), as the game's specular uses N'.
+-- (CAVEAT: Source's phong path takes the normal map's uv from $basetexturetransform, which here must stay the page's,
+-- so this style's flakes are as big as the page's texels; seen 2026-12-09. "sparkle" scales its own material.)
 local function setBump(m, f, look, scale) for _ in next, NOJIT do end
     local tex = look.flakeStyle == "game" and f.flake and look.flakeTex and look.flakeTex(f.flake)
     if tex then
@@ -374,6 +376,10 @@ local function setSpark(self, key) for _ in next, NOJIT do end
         sm:setTexture("$bumpmap", tex)
         local M, sc = Matrix(), self.bumpScale[m] or 8
         M:setScale(Vector(sc, sc, 1))
+        -- Source's phong path (SDK 2013 skin_vs20 / skin_ps20b) samples the normal map with the BASE texture's uv and
+        -- transform, $bumptransform is for the non-phong path only (seen in GMod 2026-12-09: 4 cm flakes = scale 1);
+        -- this material's base is black, so its base transform is free to scale
+        sm:setMatrix("$basetexturetransform", M)
         sm:setMatrix("$bumptransform", M)
         sm:setInt("$phong", 1)
         sm:setFloat("$phongexponent", max(1, f.exp * look.sparkExp))
@@ -1276,7 +1282,7 @@ function Body:flakeReport() for _ in next, NOJIT do end
     for key, sm in pairs(self.sparks) do for _ in next, NOJIT do end
         local m = self.mats[key]
         local f = m and self.matFin[m]
-        local M = sm:getMatrix("$bumptransform")
+        local M = sm:getMatrix("$basetexturetransform")
         out[#out + 1] = string.format("%s: fy %s lv %s exp %s phong %s tint %s bump %s scale %s",
             string.sub(key, 1, 18), tostring(f and f.fy), tostring(f and f.flake), tostring(sm:getFloat("$phongexponent")),
             tostring(sm:getInt("$phong")), tostring(sm:getVector("$phongtint")), tostring(sm:getTexture("$bumpmap")),

@@ -73,7 +73,8 @@ local DEFAULTS = {
     FLAKE_STYLE = "sparkle",                               -- "sparkle": smooth clear coat + an additive pass of single flake
                                                            -- glints (a material and hologram more per flaked paint); "game":
                                                            -- the game's way, every flake jitters the paint's one highlight
-                                                           -- (in Source it reads as grain)
+                                                           -- (in Source it reads as grain, and its flakes can't be scaled:
+                                                           -- the page's texel size)
     FLAKE = 4,                                             -- flake tilt x the game's per paint (cvFlakes.y); 0 = none
     FLAKE_MM = 1.6,                                        -- flake size in mm (the game's: 1/20 m over 32 voxels); bigger stays
                                                            -- visible farther away (the mips flatten them), coarser
