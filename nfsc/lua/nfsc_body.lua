@@ -15,12 +15,12 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 --   state   = the texture's render state word (0x73B9E0): alpha test (ref), blend (additive when dest = ONE).
 -- DEVIATION (playbook Phase 9; post materials only, memory post-materials-only): Source lights the car
 -- (VertexLitGeneric) in place of the game's light context; envmap + specular as a fixed Source cubemap (CONFIG.CUBEMAP)
--- + phong (finishOf); flakes are not drawn; every material is two-sided (NOCULL, as the page draws).
+-- + phong (finishOf); metallic flakes as a flake normal map under the phong (setBump); every material is two-sided (NOCULL, as the page draws).
 -- Starfall limits (libs_cl/render.lua, libs_sh/mesh.lua, libs_cl/file.lua): render targets are 1024 x 1024 (the
 -- atlas pages), 40 user materials, 200 holograms, 1000 meshes / 1M triangles, 256 temp files, all per owner.
 
 local U = require("nfsc_util.lua")
-local floor, min, max, sqrt = math.floor, math.min, math.max, math.sqrt
+local floor, min, max, sqrt, abs = math.floor, math.min, math.max, math.sqrt, math.abs
 local byte, sub = string.byte, string.sub
 local band, rshift = bit.band, bit.rshift
 
@@ -56,7 +56,15 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.look = { cube = opts.cubemap or "matsys_regressiontest/cubemap", fres = opts.fresnel or { 1, 1, 1 }, envFresnel = opts.envFresnel or 0,
         rim = opts.rim or 0, rimExp = opts.rimExp or 4, floor = opts.reflectFloor or 1 }
     -- (CONFIG.REFLECT / CONFIG.PAINT_REFLECT / CONFIG.GLOSS)
-    self.finK = { env = opts.reflect or 1, envPaint = opts.paintReflect or opts.reflect or 1, spec = opts.gloss or 1 }
+    self.finK = { env = opts.reflect or 1, envPaint = opts.paintReflect or opts.reflect or 1, spec = opts.gloss or 1,
+        flake = opts.flake or 0 }
+    -- metallic flakes (CONFIG.FLAKE_STYLE / FLAKE_MM / FLAKE_SPARK / FLAKE_SPARK_EXP; flakeTex(level) -> the style's
+    -- flake normal map once it has arrived, else nil)
+    self.look.flakeMM, self.look.flakeTex = opts.flakeMM or 1.6, opts.flakeTex
+    self.look.flakeStyle, self.look.spark, self.look.sparkExp = opts.flakeStyle or "sparkle", opts.spark or 1, opts.sparkExp or 4
+    self.sparks = {}                                       -- material key -> its sparkle-pass material (setSpark)
+    self.matFin = {}                                       -- material -> the finish it shows (nil: plain)
+    self.bumpScale = {}                                    -- material -> its flake map's $bumptransform scale
     self.tag = opts.name or self.head.car
     self.sheets = {}                                       -- sheet index (0-based) -> {path, image, copy material}
     self.pieces = {}                                       -- piece key -> {tex, col..., page, x, y, w, h, g}
@@ -297,6 +305,8 @@ local FIN_Q = 8                   -- finish values rounded to 1/8, exponents to 
                                   -- Source material: each finish is another material and hologram per page)
 local FIN_MAT_CAP = 28            -- body materials at most before fixed finishes stop splitting materials (40 per
                                   -- owner; the paint's finishes always split)
+local FLAKE_GAME = 0.08           -- the game's tilt per unit of cvFlakes.y (2 x 0.04, IDI_CAR_FX vs c28.z)
+local FLAKE_S0, FLAKE_LEVELS = 0.02, 7   -- tools/export_chip_flakes.py S0 / LEVELS
 local function finishOf(c, effect, K) for _ in next, NOJIT do end
     if not c or not (effect == "CarShader" or effect == "CARNORMALMAP") then return nil end
     local pz, cy, sw = c.cvPowers[3], c.cvClampAndScales[2], c.cvClampAndScales[4]
@@ -317,17 +327,66 @@ local function finishOf(c, effect, K) for _ in next, NOJIT do end
         any = any or env[i] > 0 or spec[i] > 0
     end
     if not any then return nil end
-    local e = 0
-    if spec[1] + spec[2] + spec[3] > 0 then e = 2 ^ floor(math.log(max(c.cvPowers[2], 1)) / math.log(2) + 0.5) end
-    return { env = env, spec = spec, exp = e,
-        key = table.concat({ env[1], env[2], env[3], spec[1], spec[2], spec[3], e }, "/") }
+    local e, fl = 0, nil
+    if spec[1] + spec[2] + spec[3] > 0 then
+        e = 2 ^ floor(math.log(max(c.cvPowers[2], 1)) / math.log(2) + 0.5)
+        -- metallic flakes: the game tilts the specular normal by 2 x 0.04 cvFlakes.y (rgb - 0.5) of its flake volume;
+        -- tools/export_chip_flakes.py bakes tilt FLAKE_S0 2^k into flake<k>.png: the nearest level, x CONFIG.FLAKE
+        local ft = FLAKE_GAME * c.cvFlakes[2] * K.flake
+        if ft >= FLAKE_S0 * 0.7 then fl = min(FLAKE_LEVELS - 1, floor(math.log(ft / FLAKE_S0) / math.log(2) + 0.5)) end
+    end
+    return { env = env, spec = spec, exp = e, flake = fl, fy = c.cvFlakes[2],
+        key = table.concat({ env[1], env[2], env[3], spec[1], spec[2], spec[3], e, fl or "-" }, "/") }
 end
 -- a material takes a finish (nil: plain). cube: a cubemap texture path. Not "env_cubemap": Source resolves that name
 -- only while a material loads (BaseShader LoadCubeMap, which also sets MATERIAL_VAR2_USES_ENV_CUBEMAP), and Starfall's
 -- materials are made empty and reused, with $flags2 blocked: set later, it binds nothing (seen in GMod 2026-12-07)
 -- look: {cube = the cubemap texture, fres = $phongfresnelranges {x, y, z}, envFresnel = $envmapfresnel} (CONFIG)
 local DEFAULT_CUBE = "matsys_regressiontest/cubemap"
-local function applyFinish(m, f, look) for _ in next, NOJIT do end
+-- FLAKE_STYLE "game": the phong normal map is the flake map of the finish's level (once it has arrived) on the page's flake scale, else
+-- null-bumpmap (flat). Source's phong uses the bumped normal (SDK 2013 skin_ps20b), as the game's specular uses N'.
+local function setBump(m, f, look, scale) for _ in next, NOJIT do end
+    local tex = look.flakeStyle == "game" and f.flake and look.flakeTex and look.flakeTex(f.flake)
+    if tex then
+        m:setTexture("$bumpmap", tex)
+        local M = Matrix()
+        M:setScale(Vector(scale or 8, scale or 8, 1))
+        m:setMatrix("$bumptransform", M)
+    else
+        m:setTexture("$bumpmap", "null-bumpmap")
+        m:setMatrix("$bumptransform", Matrix())
+    end
+end
+-- FLAKE_STYLE "sparkle" (CHIP DEVIATION, look, 2026-12-08): the paint's own phong stays smooth (the clear coat) and a
+-- second, additive material on the same meshes adds only the flakes' glints: tools/export_chip_flakes.py's sparse maps
+-- (8% of the game's flakes tilted, the rest flat and masked out by the alpha, Source's phong mask), black base, phong
+-- only. Tilt: the finish's level, at most SPARK_LEVEL (18 deg: steeper flakes never catch the light); strength x
+-- (cvFlakes.y - SPARK_MIN) / (SPARK_FULL - SPARK_MIN), at most SPARK_MAX: METPAINT 1, MATTE 0.75, candy / rims 1.5;
+-- the gloss, chrome and iridescent paints (0.1) and pearl (0) none (a solid paint has no flakes to glint).
+local SPARK_MIN, SPARK_FULL, SPARK_MAX, SPARK_LEVEL = 0.1, 0.5, 1.5, 3
+local function setSpark(self, key) for _ in next, NOJIT do end
+    local sm, m = self.sparks[key], self.mats[key]
+    if not sm or not m then return end
+    local f, look = self.matFin[m], self.look
+    local tex = f and f.flake and look.flakeTex and look.flakeTex(min(f.flake, SPARK_LEVEL))
+    local amt = tex and min(SPARK_MAX, max(0, ((f.fy or 0) - SPARK_MIN) / (SPARK_FULL - SPARK_MIN))) * look.spark or 0
+    if amt > 0.01 then
+        sm:setTexture("$bumpmap", tex)
+        local M, sc = Matrix(), self.bumpScale[m] or 8
+        M:setScale(Vector(sc, sc, 1))
+        sm:setMatrix("$bumptransform", M)
+        sm:setInt("$phong", 1)
+        sm:setFloat("$phongexponent", max(1, f.exp * look.sparkExp))
+        sm:setFloat("$phongboost", 1)
+        sm:setVector("$phongtint", Vector(f.spec[1] * amt, f.spec[2] * amt, f.spec[3] * amt))
+        sm:setVector("$phongfresnelranges", Vector(look.fres[1], look.fres[2], look.fres[3]))
+    else
+        sm:setTexture("$bumpmap", "null-bumpmap")
+        sm:setInt("$phong", 0)                             -- (black, added: nothing)
+    end
+    sm:recompute()
+end
+local function applyFinish(m, f, look, scale) for _ in next, NOJIT do end
     if f then
         m:setTexture("$envmap", look.cube)
         -- GMod's SetTexture leaves $envmap unset for a texture it can't find (e.g. another map's "maps/<map>/c..."
@@ -342,7 +401,7 @@ local function applyFinish(m, f, look) for _ in next, NOJIT do end
         -- getKeyValues showed them nil, 2026-12-07; $flags carries neither, so the envmap isn't masked)
         local s = f.spec[1] + f.spec[2] + f.spec[3]
         if s > 0 then
-            m:setTexture("$bumpmap", "null-bumpmap")
+            setBump(m, f, look, scale)
             m:setInt("$phong", 1)
             m:setFloat("$phongexponent", f.exp)
             m:setFloat("$phongboost", 1)
@@ -481,7 +540,9 @@ function Body:setPieceColours(sp, new) for _ in next, NOJIT do end
     if sp.direct then
         local m = self.mats["direct:" .. sp.key]
         if m then
-            applyFinish(m, sp.fin, self.look)
+            self.matFin[m] = sp.fin
+            applyFinish(m, sp.fin, self.look, self.bumpScale[m])
+            setSpark(self, "direct:" .. sp.key)
             local c = sp.car and sp.mul or sp.col
             m:setVector("$color2", Vector(c[1] / 255, c[2] / 255, c[3] / 255))
             if sp.kind ~= "solid" then m:setFloat("$alpha", sp.a / 255) end
@@ -530,7 +591,7 @@ function Body:recolour() for _ in next, NOJIT do end
         local c = dyn == "ride+0x280" and B.ride_paint and B.ride_paint.constants
             or dyn == "ride+0x380" and B.ride_paint1 and B.ride_paint1.constants or nil
         local f = finishOf(c, "CarShader", self.finK)
-        if m and f then applyFinish(m, f, self.look); m:recompute() end
+        if m and f then self.matFin[m] = f; applyFinish(m, f, self.look, self.bumpScale[m]); m:recompute(); setSpark(self, key) end
     end
     return ok
 end
@@ -826,7 +887,7 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     if m then return m, key end
     m = material.create("VertexLitGeneric")
     self.matN = (self.matN or 0) + 1
-    if string.find(key, "~", 1, true) or sp.direct then applyFinish(m, fin, self.look) end
+    if string.find(key, "~", 1, true) or sp.direct then self.matFin[m] = fin; applyFinish(m, fin, self.look) end
     if sp.dyn and string.find(key, "~dyn:", 1, true) then self.dynMats[key] = sp.dyn end
     local flags = KIND_FLAGS[sp.kind] + (self.bake and F_VERTEXCOLOR or 0)
     m:setInt("$flags", flags)
@@ -843,6 +904,17 @@ function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     end                                                    -- (a new page's material gets it at the next paint)
     m:recompute()
     self.mats[key] = m
+    -- the sparkle pass's material: solid pieces whose finish has flakes, and the G-menu paint (it may get them later)
+    if self.look.flakeStyle == "sparkle" and self.look.spark > 0 and self.finK.flake > 0 and sp.kind == "solid" and (sp.dyn or (fin and fin.flake))
+        and self.matN < 38 then
+        local sm = material.create("VertexLitGeneric")
+        self.matN = self.matN + 1
+        sm:setInt("$flags", F_NOCULL + F_ADDITIVE)
+        sm:setTexture("$basetexture", "tools/toolsblack")
+        sm:setVector("$color2", Vector(0, 0, 0))
+        self.sparks[key] = sm
+        setSpark(self, key)
+    end
     return m, key
 end
 
@@ -884,7 +956,9 @@ local function decodeTables() for _ in next, NOJIT do end
     POS16, UV16 = P, T
 end
 -- ao: the draw's baked light, one byte a vertex (tools/bake_ao.py; nil: none), as the vertex colour
-local function addDraw(self, list, d, sp, R, ao) for _ in next, NOJIT do end
+-- den: a {world area m^2, uv area} sum to add the triangles to, and then the vertices get tangents (the flake normal
+-- map, Source's userdata: any frame around N will do, the flakes being white noise); nil: neither
+local function addDraw(self, list, d, sp, R, ao, den) for _ in next, NOJIT do end
     if not UV16 then decodeTables() end
     local U_ = self.units
     local src = d.src or self                              -- a part's draw reads its own file
@@ -967,6 +1041,13 @@ local function addDraw(self, list, d, sp, R, ao) for _ in next, NOJIT do end
             normal = Vector(nx * r1 + ny * r5 + nz * r9, nx * r2 + ny * r6 + nz * r10, nx * r3 + ny * r7 + nz * r11),
             u = u0 + u * us, v = v0 + v * vs }
         if ao then local a = byte(ao, i) or 255; verts[i].color = Color(a, a, a, 255) end
+        if den then
+            local wx, wy, wz = nx * r1 + ny * r5 + nz * r9, nx * r2 + ny * r6 + nz * r10, nx * r3 + ny * r7 + nz * r11
+            local tx, ty, tz = wy, -wx, 0                  -- N x up, or N x forward when N is near up
+            if wz > 0.9 or wz < -0.9 then tx, ty, tz = 0, wz, -wy end
+            local l = sqrt(tx * tx + ty * ty + tz * tz)
+            if l > 0 then verts[i].userdata = { tx / l, ty / l, tz / l, 1 } end
+        end
         if i % 200 == 0 then coroutine.yield() end
     end
     local n = #list
@@ -974,6 +1055,21 @@ local function addDraw(self, list, d, sp, R, ao) for _ in next, NOJIT do end
         n = n + 1
         list[n] = verts[IX[i]]
         if i % 600 == 0 then coroutine.yield() end
+    end
+    if den then
+        -- the texel density the flake map's $bumptransform follows (Body:flakeScales)
+        local wa, ua, iu = 0, 0, 1 / U_
+        for i = 1, d.ni - 2, 3 do for _ in next, NOJIT do end
+            local a, b, c = verts[IX[i]], verts[IX[i + 1]], verts[IX[i + 2]]
+            local pa, pb, pc = a.pos, b.pos, c.pos
+            local ax, ay, az = pb[1] - pa[1], pb[2] - pa[2], pb[3] - pa[3]
+            local bx, by, bz = pc[1] - pa[1], pc[2] - pa[2], pc[3] - pa[3]
+            local cx, cy, cz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
+            wa = wa + sqrt(cx * cx + cy * cy + cz * cz) * 0.5 * iu * iu
+            ua = ua + abs((b.u - a.u) * (c.v - a.v) - (c.u - a.u) * (b.v - a.v)) * 0.5
+            if i % 900 == 1 then coroutine.yield() end
+        end
+        den[1], den[2] = den[1] + wa, den[2] + ua
     end
 end
 
@@ -1083,7 +1179,7 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
     local Mi = invRigid(Md)
     local managed = {}
     for _, p in ipairs(self.body.parts or {}) do for _ in next, NOJIT do end if p.managed then managed[p.slot] = true end end
-    local plan, dirtyG, cks = {}, {}, {}
+    local plan, dirtyG, cks, dens = {}, {}, {}, {}
     for _, e in ipairs(list) do for _ in next, NOJIT do end
         local md = e.model ~= "DEBUG_LOD_CUBE" and U.key(self.body.models, e.model) or nil
         if md then
@@ -1112,7 +1208,10 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
                     local ao = (not moving) and self.bake and self.bake[e.slot .. ":" .. e.model .. ":" .. (e.wheel or "") .. ":" ..
                         (e.dual or "") .. ":" .. (e.tip or "") .. ":" .. di] or nil
                     c[#c + 1] = ek .. "#" .. di .. "#" .. pieceId(P.sp) .. (ao and "#ao" or "")
-                    plan[#plan + 1] = { g, d, P.sp, R, ao }
+                    -- (paint and flaked finishes: tangents + texel density, Body:flakeScales)
+                    local fl = self.finK.flake > 0 and (P.sp.dyn or (P.fin and P.fin.flake))
+                    if fl and not dens[mkey] then dens[mkey] = { 0, 0 } end
+                    plan[#plan + 1] = { g, d, P.sp, R, ao, fl and dens[mkey] or nil }
                 end
             end
         end
@@ -1132,7 +1231,7 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
     for _, gs in ipairs({ set.groups }) do for _ in next, NOJIT do end for _, g in pairs(gs) do for _ in next, NOJIT do end keep[g] = oldOf(g) end end
     for _, mv in pairs(set.moving) do for _ in next, NOJIT do end for _, g in pairs(mv.groups) do for _ in next, NOJIT do end keep[g] = oldOf(g) end end
     for _, it in ipairs(plan) do for _ in next, NOJIT do end
-        if not keep[it[1]] then addDraw(self, it[1].list, it[2], it[3], it[4], it[5]) end
+        if not keep[it[1]] then addDraw(self, it[1].list, it[2], it[3], it[4], it[5], it[6]) end
     end
     local function finish(groups) for _ in next, NOJIT do end
         for _, g in pairs(groups) do for _ in next, NOJIT do end
@@ -1141,7 +1240,7 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
             if og and oldOf(g) then
                 for i, m in ipairs(og.meshes) do for _ in next, NOJIT do end g.meshes[i] = m; self.meshRef[m] = self.meshRef[m] + 1 end
             else
-                if og then for _, it in ipairs(plan) do for _ in next, NOJIT do end if it[1] == g then addDraw(self, g.list, it[2], it[3], it[4], it[5]) end end end
+                if og then for _, it in ipairs(plan) do for _ in next, NOJIT do end if it[1] == g then addDraw(self, g.list, it[2], it[3], it[4], it[5], it[6]) end end end
                 makeMeshes(self, g.list, g.meshes)
             end
             g.list = nil
@@ -1149,7 +1248,33 @@ function Body:buildSet(list, Md, old) for _ in next, NOJIT do end
     end
     finish(set.groups)
     for _, m in pairs(set.moving) do for _ in next, NOJIT do end finish(m.groups) end
+    self:flakeScales(dens)
     return set
+end
+
+-- the flake map's scale per material: flakes of CONFIG.FLAKE_MM on the material's mean texel density (sqrt(world area /
+-- uv area), metres per uv unit; the tile is FLAKE_TILE texels). A material whose groups were all kept keeps its scale.
+local FLAKE_TILE = 128
+function Body:flakeScales(dens) for _ in next, NOJIT do end
+    for key, dn in pairs(dens) do for _ in next, NOJIT do end
+        local m = self.mats[key]
+        if m and dn[1] > 0 and dn[2] > 0 then
+            local sc = sqrt(dn[1] / dn[2]) * 1000 / (FLAKE_TILE * self.look.flakeMM)
+            if self.bumpScale[m] ~= sc then
+                self.bumpScale[m] = sc
+                local f = self.matFin[m]
+                if f and f.flake then setBump(m, f, self.look, sc); m:recompute() end
+                setSpark(self, key)
+            end
+        end
+    end
+end
+-- a flake map arrived: the materials whose finish wants one take it
+function Body:refreshFlakes() for _ in next, NOJIT do end
+    for m, f in pairs(self.matFin) do for _ in next, NOJIT do end
+        if f and f.flake then setBump(m, f, self.look, self.bumpScale[m]); m:recompute() end
+    end
+    for key in pairs(self.sparks) do for _ in next, NOJIT do end setSpark(self, key) end
 end
 
 -- holograms for a built set (in think: holograms can't be made in a render hook). pivot: the body's frame.
@@ -1166,6 +1291,17 @@ function Body:showSet(set, pivot) for _ in next, NOJIT do end
             if g.kind == "blend" or g.kind == "add" then h:setRenderGroup(RENDERGROUP.TRANSLUCENT) end
             self.holos[#self.holos + 1] = h
             made[#made + 1] = h
+            local sm = self.sparks[g.mat]
+            if sm then                                     -- the sparkle pass: the same mesh, additive, drawn after
+                local h2 = holograms.create(parent:getPos(), parent:getAngles(), HOLO_MODEL)
+                h2:setRenderBounds(-size, size)
+                h2:setMesh(m)
+                h2:setMeshMaterial(sm)
+                h2:setParent(parent)
+                h2:setRenderGroup(RENDERGROUP.TRANSLUCENT)
+                self.holos[#self.holos + 1] = h2
+                made[#made + 1] = h2
+            end
         end
         g.holos = made
     end
@@ -1420,10 +1556,11 @@ function Body:destroy() for _ in next, NOJIT do end
     for _, h in ipairs(self.holos) do for _ in next, NOJIT do end if h:isValid() then h:remove() end end
     for _, m in ipairs(self.meshes) do for _ in next, NOJIT do end m:destroy() end
     for _, m in pairs(self.mats) do for _ in next, NOJIT do end m:destroy() end
+    for _, m in pairs(self.sparks) do for _ in next, NOJIT do end m:destroy() end
     if self.copy then self.copy:destroy() end
     for _, name in pairs(self.rt[1]) do for _ in next, NOJIT do end pcall(render.destroyRenderTarget, name) end
     self.holos, self.meshes, self.mats, self.sets, self.current, self.meshRef = {}, {}, {}, {}, nil, {}
-    self.dynMats, self.matN, self.matFlags = {}, 0, {}
+    self.dynMats, self.matN, self.matFlags, self.sparks = {}, 0, {}, {}
 end
 
 return Body

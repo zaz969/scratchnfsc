@@ -306,6 +306,31 @@ end
 local D3D2BLEND = { [1] = "ZERO", [2] = "ONE", [3] = "SRC_COLOR", [4] = "ONE_MINUS_SRC_COLOR", [5] = "SRC_ALPHA",
     [6] = "ONE_MINUS_SRC_ALPHA", [7] = "DST_ALPHA", [8] = "ONE_MINUS_DST_ALPHA", [9] = "DST_COLOR", [10] = "ONE_MINUS_DST_COLOR" }
 state.fx = { mats = {} }
+-- metallic-flake normal maps (tools/export_chip_flakes.py, one per strength level: paint/flakes<k>.png, the sparse
+-- set, for FLAKE_STYLE "sparkle"; paint/flake<k>.png, the game's dense set, for "game"), one a frame;
+-- the body takes each as it arrives (Body:refreshFlakes). "mips noclamp", no "smooth": tiled, point-sampled as the
+-- game's VOLUMEMAP sampler, the mips flattening the flakes with distance
+local FLAKE_LEVELS = 7
+local FLAKE_FILE = CONFIG.FLAKE_STYLE == "game" and "paint/flake" or "paint/flakes"
+state.flake = { tex = {} }
+local function flakeTex(k) for _ in next, NOJIT do end return state.flake.tex[k] end
+local function flakeLoad() for _ in next, NOJIT do end
+    local F = state.flake
+    if F.ready or (CONFIG.FLAKE or 0) <= 0 then return end
+    for k = 0, FLAKE_LEVELS - 1 do for _ in next, NOJIT do end
+        if not F.tex[k] then
+            local ok, b = pcall(want, FLAKE_FILE .. k .. ".png")
+            if not ok then F.ready = true; return end      -- (not hosted: flat paint, as before)
+            if not b then return end
+            local name = "nfsc_" .. string.match(FLAKE_FILE, "[^/]+$") .. k .. ".png"
+            local path = file.existsTemp(name) or file.writeTemp(name, b)
+            F.tex[k] = material.createFromImage(path, "mips noclamp"):getTexture("$basetexture")
+            if state.body then state.body:refreshFlakes() end
+            return
+        end
+    end
+    F.ready = true
+end
 local function fxLoad() for _ in next, NOJIT do end
     local F = state.fx
     if F.ready then return true end
@@ -1404,6 +1429,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
             prefetch(c .. ".json", 1); prefetch(c .. ".dat", 1); prefetch("parts/" .. c .. "/car.dat", 1)
             if riding() then prefetch("hud.dat", 1) end
             prefetch("post/post.json", 1); prefetch("post/flares.png", 1); prefetch("post/vignette.png", 1)
+            if (CONFIG.FLAKE or 0) > 0 then for k = 0, FLAKE_LEVELS - 1 do for _ in next, NOJIT do end prefetch(FLAKE_FILE .. k .. ".png", 2) end end
             prefetch("snd/common.json", 1); prefetch("snd/stich_collision_mb.abk.dat", 2)
             -- only the player at the wheel / the owner uses the menu's files and the car list (CPU and bandwidth, user 2026-12-06)
             if state.driver == me or owning() then prefetch("menu.dat", 2); prefetch("cars.json", 2) end
@@ -1421,7 +1447,8 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
             CAM.setTables({ consts = X.consts, asin_tbl = X.asin_tbl, asin_levels = X.asin_levels, atan0 = state.phys.exe.atan0 }) end
         state.body = Body.new(dat, { units = UNITS, name = state.car, cubemap = CONFIG.CUBEMAP, reflect = CONFIG.REFLECT, gloss = CONFIG.GLOSS,
             fresnel = CONFIG.FRESNEL, envFresnel = CONFIG.ENV_FRESNEL, paintReflect = CONFIG.PAINT_REFLECT, rim = CONFIG.RIM,
-            rimExp = CONFIG.RIM_EXP, reflectFloor = CONFIG.REFLECT_FLOOR })
+            rimExp = CONFIG.RIM_EXP, reflectFloor = CONFIG.REFLECT_FLOOR, flake = CONFIG.FLAKE, flakeMM = CONFIG.FLAKE_MM,
+            flakeTex = flakeTex, flakeStyle = CONFIG.FLAKE_STYLE, spark = CONFIG.FLAKE_SPARK, sparkExp = CONFIG.FLAKE_SPARK_EXP })
         state.bakeDone, state.bakeLocal = nil, nil
         state.arrived[state.car .. ".json"], state.arrived[state.car .. ".dat"] = nil, nil
         makeCar()
@@ -1488,6 +1515,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     state.level = loadLevel()
     if state.info and hasPermission("file.writeTemp") and state.post:load() then state.post:setCar(state.info) end
     if state.info and hasPermission("file.writeTemp") and fxLoad() then fxAttach() end
+    if state.body and hasPermission("file.writeTemp") then flakeLoad() end
     if load > LOAD_STOP and not controlling() then return end
     local tf = timer.systime()
     local ok, err = xpcall(frame, function(e, tb) for _ in next, NOJIT do end return tostring(e) .. "\n" .. tostring(tb or debug.traceback()) end)

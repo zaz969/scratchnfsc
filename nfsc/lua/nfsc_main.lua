@@ -67,7 +67,18 @@ local DEFAULTS = {
     GLOSS = 5,                                             -- highlight (phong) strength, x the first guess
     FRESNEL = { 0.25, 0.6, 1.0 },                          -- $phongfresnelranges: x facing, y middle, z grazing (1 1 1 = none). The
                                                            -- old 1.1 / 0.6 / 1.0 meant 1.1 x FACING: dark paint read as chrome
-    ENV_FRESNEL = 1,                                       -- $envmapfresnel: the reflection follows FRESNEL too (0 = flat; no effect in GMod)
+    ENV_FRESNEL = 1,
+    -- metallic flakes (the game's flake volume as a normal map, tools/export_chip_flakes.py; tuned in web/gmodsim
+    -- 2026-12-08):
+    FLAKE_STYLE = "sparkle",                               -- "sparkle": smooth clear coat + an additive pass of single flake
+                                                           -- glints (a material and hologram more per flaked paint); "game":
+                                                           -- the game's way, every flake jitters the paint's one highlight
+                                                           -- (in Source it reads as grain)
+    FLAKE = 4,                                             -- flake tilt x the game's per paint (cvFlakes.y); 0 = none
+    FLAKE_MM = 1.6,                                        -- flake size in mm (the game's: 1/20 m over 32 voxels); bigger stays
+                                                           -- visible farther away (the mips flatten them), coarser
+    FLAKE_SPARK = 1,                                       -- "sparkle": glint strength x the paint's highlight colour
+    FLAKE_SPARK_EXP = 4,                                   -- "sparkle": glint exponent x the paint's (sharper, fewer glints)                                       -- $envmapfresnel: the reflection follows FRESNEL too (0 = flat; no effect in GMod)
 }
 
 return function(choices) for _ in next, NOJIT do end
