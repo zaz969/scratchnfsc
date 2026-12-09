@@ -1405,6 +1405,7 @@ local function ramStep() for _ in next, NOJIT do end
     state.ramOK = true
 end
 local REOPEN_WAIT = 60                                     -- s: how long a chosen car may take to load and reopen the menu
+local holoFlares                                         -- (below: the flares of a client without the HUD)
 hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     hideRiders()
     if not loaded then ramStep() end
@@ -1542,6 +1543,7 @@ hook.add("think", "nfsc_cl", function() for _ in next, NOJIT do end
     U.span("menu", tm)
     -- after the frame has placed the pivot
     state.post:headlight(headOn() and state.info ~= nil and not state.far, state.pivot)
+    holoFlares()
     -- the channels between render ticks (one-shots ending, the menu's sounds)
     if not state.sndTicked and soundOK() then state.snd:mix(nil) end
     state.sndTicked = false
@@ -1571,16 +1573,33 @@ hook.add("drawhud", "nfsc_hud", function() for _ in next, NOJIT do end
     if riding() and view then state.post:drawVignette() end
     if state.hud and riding() and (state.level or 0) < 4 and cpuLoad() < LOAD_STOP then state.hud:draw() end
 end)
-local function drawEffects(sky, sky3d) for _ in next, NOJIT do end
-    if sky or sky3d or not state.info or not state.rend or not state.proxy or (state.level or 0) >= 4 then return end
+-- the flares' inputs (nfsc_post.lua drawFlares / holoFlares), nil when the car isn't drawn
+local function flareArgs() for _ in next, NOJIT do end
+    if not state.info or not state.rend or not state.proxy or (state.level or 0) >= 4 then return nil end
     -- the render state that runs: the driver's while this client controls the car, else the watcher's
     local rend, c = state.rend, state.proxy
     if controlling() and state.rendDriver and state.sim then rend, c = state.rendDriver, state.sim.car end
     local v = c.body and c.body.vel or { 0, 0, 0 }
     local L = rend.pkt and rend.pkt.lightsOn or 0
     if barOn() then L = bit.bor(L, 0x7000) end
-    state.post:drawFlares({ pivot = state.pivot, off = not headOn(), L = L, B = rend.pkt and rend.pkt.lightsBroken or 0,
-        t = timer.curtime() % 600, speed = sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]), nos = c.engine and c.engine.nosOn >= 1 })
+    return { pivot = state.pivot, off = not headOn(), L = L, B = rend.pkt and rend.pkt.lightsBroken or 0,
+        t = timer.curtime() % 600, speed = sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]), nos = c.engine and c.engine.nosOn >= 1 }
+end
+-- a client without this chip's HUD gets no 3D render hook (workshop Starfall: render.hud, default "HUD connected"), so
+-- its flares are holograms placed in think (nfsc_post.lua holoFlares); with the HUD they're drawn in the hook
+holoFlares = function() for _ in next, NOJIT do end
+    if hasPermission("render.hud") then state.post:holoHide(); return end
+    local a = flareArgs()
+    if not a then state.post:holoHide(); return end
+    if me and me:isValid() then local ok, f = pcall(me.getFOV, me); if ok and f and f > 0 then a.fov = f end end
+    local ok, err = pcall(state.post.holoFlares, state.post, a)
+    if not ok then state.post:holoHide(); if not state.holoFlareSaid then state.holoFlareSaid = true; say("flares (holograms) stopped: " .. errText(err)) end end
+end
+local function drawEffects(sky, sky3d) for _ in next, NOJIT do end
+    if sky or sky3d then return end
+    local a = flareArgs()
+    if not a then return end
+    state.post:drawFlares(a)
     if state.shadows and state.body and not state.far and state.origin then
         local ok, n = pcall(state.body.drawShadows, state.body, state.shadows, function(x, y, z) for _ in next, NOJIT do end return worldOf({ x, y, z }) end)
         if ok then state.shadowQuads = n else render.overrideBlend(false); state.shadows = nil; say("car shadow stopped: " .. errText(n)) end

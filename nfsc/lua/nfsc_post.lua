@@ -59,6 +59,10 @@ end
 
 -- the chip is going: its materials go now, not when Starfall gets to them
 function P:destroy() for _ in next, NOJIT do end
+    for _, h in ipairs(self.hHolo or {}) do for _ in next, NOJIT do end if h.e:isValid() then pcall(h.e.remove, h.e) end end
+    for _, m in pairs(self.hMesh or {}) do for _ in next, NOJIT do end if m then pcall(m.destroy, m) end end
+    if self.hMat then pcall(self.hMat.destroy, self.hMat) end
+    self.hHolo, self.hMesh, self.hMat = nil, nil, nil
     for _, k in ipairs({ "flareMat", "vigMat" }) do for _ in next, NOJIT do end
         local m = self[k]
         if m then pcall(m.destroy, m); self[k] = nil end
@@ -188,34 +192,48 @@ function P:emit(e, I, p, dir, v) for _ in next, NOJIT do end
             if k > rec.screen_max then k = rec.screen_max end
             size = f32(size * k) * K
             local function cap(x) for _ in next, NOJIT do end x = x + x; return x > 255 and 255 or x end
-            render.setRGBA(trunc(cap(i * rec.r)), trunc(cap(i * rec.g)), trunc(cap(i * rec.b)), trunc(cap(i * rec.a * fade)))
-            local r = slots[rec.slot + 1]
-            local u0, u1, v0, v1 = r[1], r[2], r[3], r[4]
-            local a, b = R * size, Up * size
-            local c1, c2, c3, c4 = pos - a + b, pos + a + b, pos + a - b, pos - a - b
-            render.draw3DQuadUV({ c1[1], c1[2], c1[3], u0, v0 }, { c2[1], c2[2], c2[3], u1, v0 },
-                { c3[1], c3[2], c3[3], u1, v1 }, { c4[1], c4[2], c4[3], u0, v1 })
+            local cr, cg, cb, ca = trunc(cap(i * rec.r)), trunc(cap(i * rec.g)), trunc(cap(i * rec.b)), trunc(cap(i * rec.a * fade))
+            if self.sink then
+                self.sink(pos, ang, size, cr, cg, cb, ca, rec.slot + 1)       -- the hologram path (P:holoFlares)
+            else
+                render.setRGBA(cr, cg, cb, ca)
+                local r = slots[rec.slot + 1]
+                local u0, u1, v0, v1 = r[1], r[2], r[3], r[4]
+                local a, b = R * size, Up * size
+                local c1, c2, c3, c4 = pos - a + b, pos + a + b, pos + a - b, pos - a - b
+                render.draw3DQuadUV({ c1[1], c1[2], c1[3], u0, v0 }, { c2[1], c2[2], c2[3], u1, v0 },
+                    { c3[1], c3[2], c3[3], u1, v1 }, { c4[1], c4[2], c4[3], u0, v1 })
+            end
             self.quads = self.quads + 1
         end
     end
 end
 
 -- postdrawtranslucentrenderables: the car's flares. c = { pivot, L, B, t (s), speed (m/s), nos, off }
+local function viewOf(self, origin, va, fov, znear) for _ in next, NOJIT do end
+    local fovh = rad(fov or 90) / 2
+    local w, h = render.getResolution()
+    if not (w and h and w > 0 and h > 0) then w, h = 16, 9 end
+    local tx = tan(fovh) * (w / h) / (4 / 3)                         -- Source's fov is the 4:3 width
+    return { eye = origin, va = va, fwd = va:getForward(), right = va:getRight(), up = va:getUp(), tx = tx, ty = tx * h / w,
+        near = (znear or 3) / self.units }
+end
 function P:drawFlares(c) for _ in next, NOJIT do end
     self.quads = 0
     if not self.ready or #self.list == 0 or not c.pivot or not c.pivot:isValid() then return end
     local setup = render.getViewSetup()
-    local va = setup.angles
-    local fovh = rad(setup.fov or 90) / 2
-    local w, h = render.getResolution()
-    local tx = tan(fovh) * (w / h) / (4 / 3)                         -- Source's fov is the 4:3 width
-    local v = { eye = setup.origin, fwd = va:getForward(), right = va:getRight(), up = va:getUp(), tx = tx, ty = tx * h / w,
-        near = (setup.znear or 3) / self.units }
+    local v = viewOf(self, setup.origin, setup.angles, setup.fov, setup.znear)
+    render.setMaterial(self.flareMat)
+    render.overrideBlend(true, BLEND.SRC_ALPHA, BLEND.ONE, BLENDFUNC.ADD)
+    self.sink = nil
+    self:flares(c, v)
+    render.overrideBlend(false)
+end
+-- the flare quads of c for the view v, each to emit (drawn, or to self.sink)
+function P:flares(c, v) for _ in next, NOJIT do end
     local t = f32(c.t + self.phase)
     local K = self.units
     local pv, pa = c.pivot:getPos(), c.pivot:getAngles()
-    render.setMaterial(self.flareMat)
-    render.overrideBlend(true, BLEND.SRC_ALPHA, BLEND.ONE, BLENDFUNC.ADD)
     local function emit(origin, angle, at, p4, only) for _ in next, NOJIT do end
         for idx, e in ipairs(self.list) do for _ in next, NOJIT do end
             if only == nil or e.type == only then
@@ -242,7 +260,93 @@ function P:drawFlares(c) for _ in next, NOJIT do end
             for k = 1, 8 do for _ in next, NOJIT do end emit(a, tr.ang[i1], a + (b - a) * (k / 8), 8, 1) end
         end
     end
-    render.overrideBlend(false)
+end
+
+-- The same flares as client holograms, for a player without this chip's HUD (seen in GMod 2026-12-09: others heard the
+-- siren but saw no lightbar). Workshop Starfall runs the 3D render hooks (postdrawtranslucentrenderables included) only
+-- with render.hud, whose default is "HUD connected": the owner and the driver. Everyone else gets these from think: one
+-- hologram per quad, a unit quad mesh per flare-sheet slot, one additive material (the chip's 40 user materials are
+-- nearly all the body's), the quad's colour as the hologram's colour, premultiplied by its alpha (SRC_ALPHA / ONE).
+-- The view is the player's eye. c as drawFlares; call every think, or holoHide.
+local HOLO_MODEL = "models/hunter/blocks/cube025x025x025.mdl"
+local HOLO_MAX = 64
+local F_ADDITIVE, F_NOCULL = 128, 8192
+function P:holoMaterial() for _ in next, NOJIT do end
+    if self.hMat == nil then
+        local ok, m = pcall(material.create, "UnlitGeneric")
+        if not ok then self.hMat = false; return false end
+        m:setInt("$flags", F_ADDITIVE + F_NOCULL)              -- (depth tested; the bank's default is IGNOREZ)
+        m:setTexture("$basetexture", self.flareMat:getTexture("$basetexture"))
+        m:recompute()
+        self.hMat = m
+    end
+    return self.hMat
+end
+function P:holoMesh(k) for _ in next, NOJIT do end
+    self.hMesh = self.hMesh or {}
+    local m = self.hMesh[k]
+    if m == nil then
+        local r = self.data.slots[k]
+        local u0, u1, v0, v1 = r[1], r[2], r[3], r[4]
+        local n = Vector(-1, 0, 0)
+        -- hologram space: x towards the viewer's forward, y = -right, z = up (corner c1 = pos - R + Up as in emit)
+        local a, b = { pos = Vector(0, 1, 1), normal = n, u = u0, v = v0 }, { pos = Vector(0, -1, 1), normal = n, u = u1, v = v0 }
+        local c, d = { pos = Vector(0, -1, -1), normal = n, u = u1, v = v1 }, { pos = Vector(0, 1, -1), normal = n, u = u0, v = v1 }
+        local ok, made = pcall(mesh.createFromTable, { a, b, c, a, c, d })
+        m = ok and made or false
+        self.hMesh[k] = m
+    end
+    return m
+end
+function P:holoHide(from) for _ in next, NOJIT do end
+    local H = self.hHolo
+    if not H then return end
+    for i = from or 1, #H do for _ in next, NOJIT do end
+        local h = H[i]
+        if h.shown then h.shown = false; if h.e:isValid() then h.e:setNoDraw(true) end end
+    end
+end
+function P:holoFlares(c) for _ in next, NOJIT do end
+    self.quads = 0
+    if not self.ready or #self.list == 0 or not c.pivot or not c.pivot:isValid() then self:holoHide(); return end
+    local mat = self:holoMaterial()
+    if not mat then return end
+    local H = self.hHolo or {}
+    self.hHolo = H
+    local v = viewOf(self, eyePos(), eyeAngles(), c.fov, 3)
+    local va, n = v.va, 0
+    self.sink = function(pos, ang, size, r, g, b, a, k) for _ in next, NOJIT do end
+        if n >= HOLO_MAX then return end
+        n = n + 1
+        local h = H[n]
+        if not h then
+            if not holograms.canSpawn() then n = n - 1; return end
+            local ok, e = pcall(holograms.create, pos, Angle(), HOLO_MODEL)
+            if not ok then n = n - 1; return end
+            e:setRenderBounds(Vector(-8, -512, -512), Vector(8, 512, 512))
+            e:setMeshMaterial(mat)
+            e:setRenderGroup(RENDERGROUP.TRANSLUCENT)
+            h = { e = e, shown = true }
+            H[n] = h
+        end
+        local e = h.e
+        if not e:isValid() then return end
+        if h.k ~= k then
+            local m = self:holoMesh(k)
+            if not m then return end
+            h.k = k
+            e:setMesh(m)
+        end
+        e:setPos(pos)
+        e:setAngles(Angle(va[1], va[2], va[3] - math.deg(ang)))   -- roll by -ang: R = right cos + up sin
+        e:setScale(Vector(1, size, size))
+        local s = a / 255
+        e:setColor(Color(trunc(r * s), trunc(g * s), trunc(b * s), 255))
+        if not h.shown then h.shown = true; e:setNoDraw(false) end
+    end
+    self:flares(c, v)
+    self.sink = nil
+    self:holoHide(n + 1)
 end
 
 -- the headlight beam (user 2026-12-07; not the game's lighting): one white projected texture from between the
