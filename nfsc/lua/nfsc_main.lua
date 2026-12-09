@@ -56,15 +56,15 @@ local DEFAULTS = {
                                                            -- / hlmv / editor are one brown dusk desert: streaky orange paint)
     REFLECT = 0.12,                                        -- cubemap reflection strength of chrome / glass (finishes without gloss), x the
                                                            -- game's (this cube is ~10x the desert's light)
-    PAINT_REFLECT = 0.14,                                  -- the same for paint (finishes with gloss), on the brightest colours: the
+    PAINT_REFLECT = 0.20,                                  -- the same for paint (finishes with gloss), on the brightest colours: the
                                                            -- reflection follows each pixel's lightness (nfsc_body.lua paintRect mask), as
                                                            -- an added reflection reads as chrome on black and vanishes on white
-    REFLECT_FLOOR = 0.25,                                  -- the share of PAINT_REFLECT black keeps (0.035: dark paint stays dark; GMod
+    REFLECT_FLOOR = 0.25,                                  -- the share of PAINT_REFLECT black keeps (0.05: dark paint stays dark; GMod
                                                            -- ignores $envmapfresnel, seen 2026-12-08, so no face-on / edge difference)
     RIM = 1,                                               -- $rimlightboost on paint: Source's Fresnel rim (the map's ambient light at grazing
                                                            -- angles) stands in for the edge reflection
     RIM_EXP = 8,                                           -- $rimlightexponent (the lights' rim highlight)
-    GLOSS = 6,                                             -- highlight (phong) strength, x the first guess
+    GLOSS = 5,                                             -- highlight (phong) strength, x the first guess
     FRESNEL = { 0.25, 0.6, 1.0 },                          -- $phongfresnelranges: x facing, y middle, z grazing (1 1 1 = none). The
                                                            -- old 1.1 / 0.6 / 1.0 meant 1.1 x FACING: dark paint read as chrome
     ENV_FRESNEL = 1,                                       -- $envmapfresnel: the reflection follows FRESNEL too (0 = flat; no effect in GMod)
