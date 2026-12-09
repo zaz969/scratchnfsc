@@ -188,6 +188,7 @@ function Body:replaceTexture(hash, src, key) for _ in next, NOJIT do end
     if not src then T[hash] = own or nil; return end
     local c = texCopy(U.key(src.head.tex, key), sheetsOf(self, src))
     if own then c.state = own.state end
+    if c.lmask and band(c.state or 0, 8) ~= 0 then c.lmask = nil end   -- a blended dest: its alpha is coverage, not lightness
     T[hash] = c
 end
 
