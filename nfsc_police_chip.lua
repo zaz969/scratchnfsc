@@ -10,6 +10,7 @@
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_cl.lua as nfsc_police_cl.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_draw.lua as nfsc_police_draw.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_main.lua as nfsc_police_main.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_nav.lua as nfsc_police_nav.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_sv.lua as nfsc_police_sv.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_post.lua as nfsc_post.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_render.lua as nfsc_render.lua

@@ -12,11 +12,12 @@
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_draw.lua as nfsc_police_draw.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_cl.lua as nfsc_police_cl.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_sv.lua as nfsc_police_sv.lua
+--@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_nav.lua as nfsc_police_nav.lua
 NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over)
 -- Carbon's police cars on a chip of their own (nfsc_police.lua passes only its choices). Reuses the NFSC chip's
 -- libraries: the chassis (nfsc_chassis), render state and car draw (nfsc_render / nfsc_draw), the body (nfsc_body,
 -- one shared build per model), the lightbar flares (nfsc_post) and the downloads (nfsc_dl) of the same hosted data.
--- New: the pursuit AI (nfsc_police_ai), the shared-body instances and sirens (nfsc_police_draw), the client / server.
+-- New: the pursuit AI (nfsc_police_ai), navmesh routes (nfsc_police_nav, server), the shared-body instances and sirens (nfsc_police_draw), the client / server.
 
 local DEFAULTS = {
     CAR = "copmidsize",
@@ -30,9 +31,10 @@ local DEFAULTS = {
     CHASE_OWNER = true,                                    -- the chip owner can be chased too
     SPEED_LIMIT = 22,                                      -- m/s (~80 km/h): a driver seen above this starts a pursuit
     SIGHT = 90,                                            -- m: how far a police car notices a speeder
-    HEAT = 1,
+    HEAT = 1,                                              -- the first pursuit's heat level (1..5)
     MAX_HEAT = 5,                                          -- the heat stops rising here (the game's 1..5 tables are ported)
-    FLARES_PER_CAR = 16,                                   -- light flare holograms per car at most (200 holograms per owner)                                              -- the first pursuit's heat level (1..5)
+    NAVMESH = true,                                        -- routes over the map's navmesh when it has one (false: straight + wall avoidance)
+    FLARES_PER_CAR = 16,                                   -- light flare holograms per car at most (200 holograms per owner)
     -- the look (as the NFSC chip's DEFAULTS)
     CUBEMAP = "matsys_regressiontest/cubemap",
     REFLECT = 0.12, PAINT_REFLECT = 0.25, REFLECT_FLOOR = 0.25, RIM = 1, RIM_EXP = 8, GLOSS = 5,

@@ -9,6 +9,8 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 
 return function(CONFIG) for _ in next, NOJIT do end
 local U = require("nfsc_util.lua")
+local NAV = require("nfsc_police_nav.lua")(CONFIG)
+if NFSC_MOCK then NFSC_MOCK.nav = NAV end
 local UNITS = CONFIG.UNITS
 local origin = chip():getPos()
 local carGen = 0
@@ -28,6 +30,7 @@ local function tellSetup(to) for _ in next, NOJIT do end
     net.writeUInt(carGen, 16)
     net.writeVector(origin)
     net.writeUInt(chip():entIndex(), 16)
+    net.writeBool(NAV.ok)                                  -- (the map has a navmesh: the owner asks for routes)
     net.send(to)
 end
 

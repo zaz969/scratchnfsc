@@ -591,13 +591,67 @@ local function ray(a, b) for _ in next, NOJIT do end                            
     local tr = trace.line(worldOf(a), worldOf(b), traceFilter, MASK.SOLID)
     return not (tr and tr.Hit)
 end
+-- a car-wide way between two W points (a box 2.2 m wide, 1 m tall, from the points up): route shortcuts
+local HULL_MIN, HULL_MAX = Vector(-1.1 * UNITS, -1.1 * UNITS, 0), Vector(1.1 * UNITS, 1.1 * UNITS, 1.0 * UNITS)
+local function rayWide(a, b) for _ in next, NOJIT do end
+    local tr = trace.hull(worldOf(a), worldOf(b), HULL_MIN, HULL_MAX, traceFilter, MASK.SOLID)
+    return not (tr and (tr.Hit or tr.StartSolid))
+end
 local env = {
-    los = los, ground = groundZ, say = say, ray = ray,
+    los = los, ground = groundZ, say = say, ray = ray, rayWide = rayWide,
     spawn = function(pW, yaw) for _ in next, NOJIT do end return spawnCop(pW, yaw) end,
     despawn = function(cop) for _ in next, NOJIT do end despawnCop(cop) end,
     eye = function() for _ in next, NOJIT do end return wOf(eyePos()) end,
     home = function() for _ in next, NOJIT do end return { 0, 0, 0 } end,
+    nav = false,                                           -- the map has a navmesh (npol_setup): routes from the server
 }
+
+-- navmesh routes and spawn spots (nfsc_police_nav.lua on the server): asked for here, answered by npol_route
+local navSeq, navWant, spotWant = 0, {}, {}
+local function navAsk(kind, slot, a, b) for _ in next, NOJIT do end
+    if net.getBytesLeft() < 200 then return nil end
+    navSeq = (navSeq + 1) % 256
+    net.start("npol_route")
+    net.writeUInt(kind, 8); net.writeUInt(slot, 8); net.writeUInt(navSeq, 8)
+    net.writeVector(worldOf(a)); net.writeVector(worldOf(b))
+    net.send()
+    report.navAsked = (report.navAsked or 0) + 1
+    return navSeq
+end
+-- a route for a car to W point goal (the newest asked for wins)
+function env.askRoute(cop, goal) for _ in next, NOJIT do end
+    local seq = navAsk(0, cop.slot, cop.p, goal)
+    if seq then navWant[cop.slot] = { seq = seq, goal = { goal[1], goal[2], goal[3] }, cop = cop } end
+end
+-- a car spawned at the navmesh spot nearest W point q (facing yaw); then(cop) once it is there
+function env.askSpot(q, yaw, andThen) for _ in next, NOJIT do end
+    local seq = navAsk(1, 0, q, q)
+    if seq then spotWant[seq] = { q = { q[1], q[2], q[3] }, yaw = yaw, andThen = andThen } end
+    return seq ~= nil
+end
+net.receive("npol_route", function() for _ in next, NOJIT do end
+    local kind, slot, seq, n = net.readUInt(8), net.readUInt(8), net.readUInt(8), net.readUInt(8)
+    local pts = {}
+    for i = 1, n do for _ in next, NOJIT do end pts[i] = wOf(net.readVector()) end
+    if not OWNER then return end
+    if kind == 1 then
+        local w = spotWant[seq]
+        spotWant[seq] = nil
+        if not w then return end
+        report.navSpots = (report.navSpots or 0) + (n > 0 and 1 or 0)
+        local cop = spawnCop(n > 0 and pts[1] or w.q, w.yaw)      -- (no area near: where the ground was found)
+        if w.andThen then w.andThen(cop) end
+        return
+    end
+    local w = navWant[slot]
+    if not w or w.seq ~= seq then return end
+    navWant[slot] = nil
+    local cop = state.cops[slot]
+    if cop ~= w.cop or not cop.ai then return end
+    report.navRoutes = (report.navRoutes or 0) + 1
+    if n == 0 then report.navFailed = (report.navFailed or 0) + 1 end
+    cop.ai.route = { pts = n > 0 and pts or nil, i = 1, goal = w.goal, at = timer.curtime(), failed = n == 0 }
+end)
 
 -- the pursuit state for everyone (heat, the suspect, meters): sent when it changes, at most 4x a second
 local function sendState(dir) for _ in next, NOJIT do end
@@ -657,6 +711,7 @@ local function ownerFrame(dt) for _ in next, NOJIT do end
             local up = sim.car.body.M[2][2]
             if up < 0.4 then cop.flipT = (cop.flipT or 0) + dt else cop.flipT = 0 end
             if cop.flipT > 3 then cop.gone = true end
+            if sim.car.body.vel[2] < -30 then cop.gone = true end   -- (falling: through the world, or off it)
             local n0 = sim.time
             sim:advance(fdt)
             if not steps0 and sim.time ~= n0 then steps0 = floor((sim.time - n0) / sim.dt + 0.5) end
@@ -840,6 +895,7 @@ net.receive("npol_setup", function() for _ in next, NOJIT do end
     local o = net.readVector()
     state.origin = { o[1], o[2], o[3] }
     state.chipIdx = net.readUInt(16)
+    env.nav = net.readBool() and CONFIG.NAVMESH ~= false
     filterIdx = { [state.chipIdx] = true }
     state.wantCar, state.wantGen = name, gen
 end)
@@ -929,6 +985,7 @@ hook.add("think", "npol_cl", function() for _ in next, NOJIT do end
     end
     -- report (the mock)
     report.cops = {}
+    report.onRoute = 0
     report.holograms = holoBudget
     report.level = state.level
     report.loaded = model ~= nil
@@ -940,6 +997,7 @@ hook.add("think", "npol_cl", function() for _ in next, NOJIT do end
             speed = c and floor(sqrt(v3dot(c.body.vel, c.body.vel)) * 10) / 10 or 0, flags = cop.flags,
             holos = cop.inst and cop.inst:count() or 0, far = cop.far and 1 or 0 }
         if cop.ai then r.mode = cop.ai.mode; r.thr = cop.ai.throttle; r.steer = cop.ai.steer; r.brake = cop.ai.brake end
+        if cop.ai and cop.ai.onRoute and timer.curtime() - cop.ai.onRoute < 0.5 then report.onRoute = report.onRoute + 1 end
         report.cops[#report.cops + 1] = r
     end
     local st = state.dir and state.dir:status() or state.pstate

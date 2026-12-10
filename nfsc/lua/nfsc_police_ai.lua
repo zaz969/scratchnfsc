@@ -80,6 +80,20 @@ local N = {
     END_LINGER = 5,
     GRACE = 15,                       -- s after a bust / evade before the same suspect can start a pursuit (CHIP DESIGN)
     MAX_STEER_DEG = 45,               -- x tires STEERING = the car's full lock (nfsc_chassis.lua Car:steering)
+    -- navmesh routes (CHIP DESIGN: GMod's navmesh stands in for Carbon's road network; nfsc_police_nav.lua)
+    ROUTE_ASK = 1,                    -- s between a car's route requests at least
+    ROUTE_RETRY = 3,                  -- s after a failed route before asking again (the fallback drives meanwhile)
+    ROUTE_REACH = 5,                  -- m: a route point counts as reached
+    ROUTE_LOST = 2,                   -- s without sight of its next point: the car asks again
+    ROUTE_FAR = 60,                   -- m from its next point: off the route
+    NAV_FAR = 35,                     -- m: farther than this from the suspect, unseen or blocked: by route
+    NAV_REGOAL = 25,                  -- m the suspect moves from a route's end before a new route
+    CORNER_FAST = 30, CORNER_SLOW = 9, -- m/s through a route point on a straight / at a right angle
+    CORNER_DECEL = 6,                 -- m/s^2: braking for the next route point
+    LOST_AGAIN = 15, LOST_PAUSE = 10, -- a route lost twice within LOST_AGAIN s (the navmesh's way is blocked by what it
+                                      -- doesn't know: props, fences): no routes for LOST_PAUSE s
+    NAV_FAILS = 3,                    -- failed patrol routes in a row: the car patrols without routes for NAV_OFF s
+    NAV_OFF = 20,
 }
 AI.N = N
 
@@ -171,6 +185,62 @@ local function avoid(cop, aim, env, now) for _ in next, NOJIT do end
 end
 AI.avoid = avoid
 
+-- a navmesh route to W point goal (env.nav: the map has one): the point to drive at and the speed for the corner
+-- there, or nil (no route yet, none, or done: the caller drives straight at its goal, the fallback). Asks the server
+-- for a route when there is none, the goal moved regoal m from the route's end, or the car lost the route.
+local function d2_(a, b) for _ in next, NOJIT do end local x, y = a[1] - b[1], a[2] - b[2]; return x * x + y * y end
+local function routeAim(cop, goal, env, now, regoal) for _ in next, NOJIT do end
+    if not env.nav or not env.askRoute then return nil end
+    local a = cop.ai
+    if now < (a.navPause or 0) then return nil end
+    local r = a.route
+    if r and now - (r.used or now) > 1 then r.lost = true end   -- (not followed for a while: stale)
+    if r then r.used = now end
+    local need
+    if not r or r.lost then need = true
+    elseif r.failed then need = now - r.at > N.ROUTE_RETRY
+    else need = d2_(r.goal, goal) > regoal * regoal or (r.done and d2_(cop.p, goal) > 400) end
+    if need and now - (a.routeAsk or -9) > N.ROUTE_ASK then a.routeAsk = now; env.askRoute(cop, goal) end
+    if not r or not r.pts or r.lost or r.done then return nil end
+    local pts, i = r.pts, r.i
+    local R2 = N.ROUTE_REACH * N.ROUTE_REACH
+    while i <= #pts and d2_(cop.p, pts[i]) < R2 do for _ in next, NOJIT do end i = i + 1 end
+    -- 4x a second: skip ahead to the farthest of the next 3 points in a clear line; lost when the next is hidden
+    if now - (r.seeAt or -9) >= 0.25 then
+        r.seeAt = now
+        local from = { cop.p[1], cop.p[2], cop.p[3] + 0.6 }
+        local function clear(q) for _ in next, NOJIT do end return env.ray(from, { q[1], q[2], q[3] + 0.6 }) end
+        local wide = env.rayWide or env.ray                 -- (shortcuts as wide as the car: no clipped corners)
+        for j = min(#pts, i + 3), i + 1, -1 do for _ in next, NOJIT do end if wide(from, { pts[j][1], pts[j][2], pts[j][3] + 0.6 }) then i = j; break end end
+        if i <= #pts and not clear(pts[i]) then r.lostT = (r.lostT or 0) + 0.25 else r.lostT = 0 end
+        if r.lostT > N.ROUTE_LOST or (i <= #pts and d2_(cop.p, pts[i]) > N.ROUTE_FAR * N.ROUTE_FAR) then
+            r.lost = true
+            if now - (a.lostAt or -99) < N.LOST_AGAIN then a.navPause, a.route = now + N.LOST_PAUSE, nil end
+            a.lostAt = now
+            return nil
+        end
+    end
+    r.i = i
+    if i > #pts then r.done = true; return nil end
+    -- the corner at this point: its turn sets the speed through it; braking distance to it
+    local q, nx = pts[i], pts[i + 1]
+    local dx, dy = q[1] - cop.p[1], q[2] - cop.p[2]
+    local d = sqrt(dx * dx + dy * dy)
+    local vcap = 99
+    if nx and d > 0.5 then
+        local bx, by = nx[1] - q[1], nx[2] - q[2]
+        local lb = sqrt(bx * bx + by * by)
+        if lb > 0.5 then
+            local c = (dx * bx + dy * by) / (d * lb)
+            local vc = N.CORNER_SLOW + (N.CORNER_FAST - N.CORNER_SLOW) * max(0, c)
+            vcap = sqrt(vc * vc + 2 * N.CORNER_DECEL * d)
+        end
+    end
+    a.onRoute = now
+    return q, vcap
+end
+AI.routeAim = routeAim
+
 -- 0x40C5E0: the catch-up band toward the target speed T, capped at M
 local function band(a, T, M, A, dt) for _ in next, NOJIT do end
     local s = a.band or 0
@@ -239,9 +309,22 @@ function Dir:spawnPoint(env, p, dx, dy, d) for _ in next, NOJIT do end
     end
     if fallback then return fallback[1], fallback[2] end
 end
-function Dir:spawnCar(env, p, dx, dy, d) for _ in next, NOJIT do end
+-- a new car d m from p along (dx, dy); with a navmesh it goes on the nearest usable area (asked of the server: the
+-- car comes a moment later, andThen(cop) then), else where spawnPoint found ground. Returns the car, or nil, true
+-- while the navmesh spot is on its way.
+function Dir:spawnCar(env, p, dx, dy, d, andThen) for _ in next, NOJIT do end
     local q, yaw = self:spawnPoint(env, p, dx, dy, d)
-    if q then return env.spawn(q, yaw) end
+    if not q then return nil end
+    if env.nav and env.askSpot then
+        if self.spotWait and self.t - self.spotWait < 2 then return nil, true end
+        self.spotWait = self.t
+        local me = self
+        env.askSpot(q, yaw, function(cop) for _ in next, NOJIT do end me.spotWait = nil; if cop and andThen then andThen(cop) end end)
+        return nil, true
+    end
+    local cop = env.spawn(q, yaw)
+    if cop and andThen then andThen(cop) end
+    return cop
 end
 
 local function findSuspect(suspects, key) for _ in next, NOJIT do end for _, s in ipairs(suspects) do for _ in next, NOJIT do end if s.key == key then return s end end end
@@ -315,18 +398,31 @@ function Dir:patrolAll(dt, cops, env) for _ in next, NOJIT do end
         local a = cop.ai
         if a and cop.p then
             a.mode, a.siren = "patrol", false
+            local r = a.route
+            if a.wp and a.wpNav and r and r.failed and r.at >= (a.wpAt or 0) and d2(r.goal, a.wp) < 4 then
+                -- no route to this point: another; after NAV_FAILS in a row, patrol without routes for a while
+                a.wp, a.navFails = nil, (a.navFails or 0) + 1
+                if a.navFails >= N.NAV_FAILS then a.navFails, a.navOffAt = 0, self.t + N.NAV_OFF end
+            elseif a.wpNav and r and r.done and r.goal and a.wp and d2(r.goal, a.wp) < 4 then
+                a.wp, a.navFails = nil, 0                    -- (there: the route's end is the navmesh's nearest point)
+            end
             if not a.wp or d2(cop.p, a.wp) < 100 or self.t - (a.wpAt or 0) > 40 then
                 a.wp, a.wpAt = nil, self.t
+                -- with a navmesh any point with ground (the route goes round what's in the way); else one in sight
+                a.wpNav = env.nav and self.t >= (a.navOffAt or 0)
                 for _ = 1, 4 do for _ in next, NOJIT do end
                     local ang = math.random() * math.pi * 2
-                    local r = R * (0.3 + 0.7 * math.random())
-                    local q = { h[1] + cos(ang) * r, h[2] + sin(ang) * r, cop.p[3] }
+                    local rr = R * (0.3 + 0.7 * math.random())
+                    local q = { h[1] + cos(ang) * rr, h[2] + sin(ang) * rr, cop.p[3] }
                     local z = env.ground(q)
-                    if z and env.los(eye(cop.p), { q[1], q[2], z + 1.2 }) then q[3] = z; a.wp = q; break end
+                    if z and (a.wpNav or env.los(eye(cop.p), { q[1], q[2], z + 1.2 })) then q[3] = z; a.wp = q; break end
                 end
                 a.wp = a.wp or { h[1], h[2], h[3] }
             end
-            drive(cop, avoid(cop, a.wp, env, self.t), N.PATROL_SPEED, dt, self.maxSteer)
+            local aim, vcap = nil, 99
+            if a.wpNav then aim, vcap = routeAim(cop, a.wp, env, self.t, 5) end
+            if aim then a.mode = "patrol*" end
+            drive(cop, avoid(cop, aim or a.wp, env, self.t), min(N.PATROL_SPEED, vcap or 99), dt, self.maxSteer)
         end
     end
 end
@@ -447,8 +543,8 @@ function Dir:pursue(dt, cops, s, env) for _ in next, NOJIT do end
         local sp = sqrt(s.v[1] * s.v[1] + s.v[2] * s.v[2])
         local bx, by = -s.f[1], -s.f[2]
         if sp > 2 then bx, by = -s.v[1] / sp, -s.v[2] / sp end
-        local cop = self:spawnCar(env, s.p, bx, by, N.BACKUP_DIST)
-        if cop then cop.ai.band = s.speed end
+        local sp_ = s.speed
+        self:spawnCar(env, s.p, bx, by, N.BACKUP_DIST, function(cop) for _ in next, NOJIT do end cop.ai.band = sp_ end)
     end
     if self.t >= self.formAt then self:nextFormation() end
     self:formation(dt, cops, s, env)
@@ -478,7 +574,10 @@ function Dir:formation(dt, cops, s, env) for _ in next, NOJIT do end
                 local ang = self.t * 0.2 + cop.slot * 1.7
                 g = { g[1] + cos(ang) * 40, g[2] + sin(ang) * 40, g[3] }
             end
-            drive(cop, avoid(cop, g, env, self.t), 22, dt, ms)
+            local aim, vcap = nil, 99
+            if env.nav and d2(cop.p, g) > 400 then aim, vcap = routeAim(cop, g, env, self.t, 15) end
+            if aim then a.mode = "search*" end
+            drive(cop, avoid(cop, aim or g, env, self.t), min(22, vcap or 99), dt, ms)
         else
             -- the nearest free slot
             local best, bi = math.huge, nil
@@ -515,6 +614,11 @@ function Dir:formation(dt, cops, s, env) for _ in next, NOJIT do end
             local v = band(a, sp, M, N.ACCEL * am, dt)
             local dAim = sqrt(d2(cop.p, aim))
             a.mode = (ram and (self.form == 1 and "pit" or "ram") or "hold") .. (bi and "" or "+")
+            -- far, and the suspect unseen or the way blocked: along a navmesh route to it (CHIP DESIGN)
+            if env.nav and cop.dS > N.NAV_FAR and ((a.seen or 99) > 1 or a.blocked) then
+                local ra, vcap = routeAim(cop, s.p, env, self.t, N.NAV_REGOAL)
+                if ra then aim, dAim, v, a.mode = ra, 1e9, min(v, vcap), "route" end
+            end
             if cop.dS > 25 then aim = avoid(cop, aim, env, self.t) else a.blocked = false end   -- (close: contact is the point)
             drive(cop, aim, min(dAim, v), dt, ms)
         end
@@ -544,8 +648,8 @@ function Dir:command(cmd, env, suspects) for _ in next, NOJIT do end
         self.heatCmd = clamp(floor(h), 1, 5); self.heat, self.heatF = self.heatCmd, self.heatCmd
         return "heat " .. self.heat
     elseif c == "spawn" then
-        local cop = self:spawnCar(env, env.eye(), 1, 0, 20)
-        return cop and ("police car " .. cop.slot) or "no room for a car (MAX_COPS, or no ground)"
+        local cop, asked = self:spawnCar(env, env.eye(), 1, 0, 20)
+        return cop and ("police car " .. cop.slot) or (asked and "police car on its way (navmesh spot)") or "no room for a car (MAX_COPS, or no ground)"
     elseif c == "clear" then
         self.mode, self.suspect, self.forced = 0, nil, nil
         for _, cop in pairs(self.cops) do for _ in next, NOJIT do end env.despawn(cop) end
