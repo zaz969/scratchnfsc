@@ -777,12 +777,17 @@ function COL.others() for _ in next, NOJIT do end
     if COL.at == now then return COL.peers end
     COL.at = now
     local out, o = {}, state.origin
-    for _, r in ipairs(hook.runRemote(nil, "nfsc_car") or {}) do for _ in next, NOJIT do end
-        local q = r[1]
-        if type(q) == "table" and q.id and q.p and q.M and q.h then
+    local function add(q) for _ in next, NOJIT do end
+        if type(q) == "table" and q.id and q.p and q.M and q.h and q.vel and q.invMass then
             q.pos = fromW({ (q.p[1] - o[1]) / UNITS, (q.p[2] - o[2]) / UNITS, (q.p[3] - o[3]) / UNITS })
+            -- (a chip with several cars, the police chip: q.sub tells them apart; the key keeps their crashes apart)
+            q.key = q.sub and (q.id + 65536 * (q.sub + 1)) or q.id
             out[#out + 1] = q
         end
+    end
+    for _, r in ipairs(hook.runRemote(nil, "nfsc_car") or {}) do for _ in next, NOJIT do end
+        local q = r[1]
+        if type(q) == "table" and type(q.cars) == "table" then for _, c in ipairs(q.cars) do for _ in next, NOJIT do end add(c) end else add(q) end
     end
     COL.peers = out
     return out
@@ -869,8 +874,8 @@ function COL.car(car, q) for _ in next, NOJIT do end
     kick(b, ra, J)
     COL.mine[q.id] = now
     COL.hit(-vn)
-    local s = COL.pending[q.id]
-    if not s then s = { J = { 0, 0, 0 }, speed = 0 }; COL.pending[q.id] = s end
+    local s = COL.pending[q.key or q.id]
+    if not s then s = { J = { 0, 0, 0 }, speed = 0, id = q.id, sub = q.sub or 0 }; COL.pending[q.key or q.id] = s end
     for i = 1, 3 do for _ in next, NOJIT do end s.J[i] = s.J[i] - J[i] end
     s.off = { p[1] - q.pos[1], p[2] - q.pos[2], p[3] - q.pos[3] }
     s.push = { -n[1] * d, -n[2] * d, -n[3] * d }
@@ -879,11 +884,12 @@ end
 function COL.flush() for _ in next, NOJIT do end
     local now = timer.realtime()
     if now - (COL.sentAt or 0) < BUMP_EVERY then return end
-    local id, s = next(COL.pending)
-    if not id or net.getBytesLeft() < 300 then return end
-    COL.pending[id], COL.sentAt = nil, now
+    local key, s = next(COL.pending)
+    if not key or net.getBytesLeft() < 300 then return end
+    COL.pending[key], COL.sentAt = nil, now
     net.start("nfsc_bump")
-    net.writeUInt(id, 16)
+    net.writeUInt(s.id, 16)
+    net.writeUInt(s.sub, 8)                                -- (which of that chip's cars: the police chip's slot)
     for _, v in ipairs({ s.J, s.off, s.push }) do for _ in next, NOJIT do end for i = 1, 3 do for _ in next, NOJIT do end net.writeFloat(v[i]) end end
     net.writeFloat(s.speed)
     net.send()

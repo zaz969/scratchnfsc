@@ -173,8 +173,10 @@ end)
 net.receive("nfsc_bump", function(_, from) for _ in next, NOJIT do end
     if from ~= controller then return end
     local ent = entity(net.readUInt(16))
+    local sub = net.readUInt(8)
     local f = {}
     for i = 1, 10 do for _ in next, NOJIT do end f[i] = net.readFloat() end
+    f[11] = sub                                            -- (the police chip: which of its cars)
     if not ent or not ent:isValid() or ent == chip() then return end
     pcall(hook.runRemote, ent, "nfsc_bump", f)
 end)

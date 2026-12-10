@@ -81,6 +81,7 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.meshRef = {}                                      -- mesh -> sets using it (Autosculpt rebuilds share meshes)
     self.dirty = false                                     -- pieces placed since the last paint
     self.dead = false
+    self.noShow = opts.noShow                              -- (Body:think: build only, the caller shows the sets)
     return self
 end
 
@@ -1392,6 +1393,12 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
     -- settled: the asked set is built, painted and shown (nothing left for later frames)
     self.settled = self.sets[sig] ~= nil and self.sets[sig] == set and not self.thread and not self.dirty and self.painted == true
     if not set then return false end
+    -- a shared body (opts.noShow: the police chip's master, nfsc_police_draw.lua): only builds and paints; each car
+    -- shows the current set with holograms of its own
+    if self.noShow then
+        if set ~= self.current then self.current = set; set.used = timer.realtime(); self:evict() end
+        return true
+    end
     if not set.shown then self:showSet(set, pivot) end
     if set ~= self.current then
         -- the set it replaces lets its holograms go (200 per owner); its meshes stay cached for a while (KEEP_SETS)

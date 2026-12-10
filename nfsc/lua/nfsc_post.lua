@@ -315,8 +315,9 @@ function P:holoFlares(c) for _ in next, NOJIT do end
     self.hHolo = H
     local v = viewOf(self, eyePos(), eyeAngles(), c.fov, 3)
     local va, n = v.va, 0
+    local cap = c.maxQuads or HOLO_MAX                     -- (the police chip: a share per car of the 200 holograms)
     self.sink = function(pos, ang, size, r, g, b, a, k) for _ in next, NOJIT do end
-        if n >= HOLO_MAX then return end
+        if n >= cap then return end
         n = n + 1
         local h = H[n]
         if not h then
