@@ -6,7 +6,6 @@
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_render.lua as nfsc_render.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_draw.lua as nfsc_draw.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_body.lua as nfsc_body.lua
---@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_post.lua as nfsc_post.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_dl.lua as nfsc_dl.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_ai.lua as nfsc_police_ai.lua
 --@include https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/lua/nfsc_police_draw.lua as nfsc_police_draw.lua
@@ -16,7 +15,7 @@
 NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over)
 -- Carbon's police cars on a chip of their own (nfsc_police.lua passes only its choices). Reuses the NFSC chip's
 -- libraries: the chassis (nfsc_chassis), render state and car draw (nfsc_render / nfsc_draw), the body (nfsc_body,
--- one shared build per model), the lightbar flares (nfsc_post) and the downloads (nfsc_dl) of the same hosted data.
+-- one shared plain build per model) and the downloads (nfsc_dl) of the same hosted data.
 -- New: the pursuit AI (nfsc_police_ai), navmesh routes (nfsc_police_nav, server), the shared-body instances and sirens (nfsc_police_draw), the client / server.
 
 local DEFAULTS = {
@@ -34,11 +33,7 @@ local DEFAULTS = {
     HEAT = 1,                                              -- the first pursuit's heat level (1..5)
     MAX_HEAT = 5,                                          -- the heat stops rising here (the game's 1..5 tables are ported)
     NAVMESH = true,                                        -- routes over the map's navmesh when it has one (false: straight + wall avoidance)
-    FLARES_PER_CAR = 16,                                   -- light flare holograms per car at most (200 holograms per owner)
-    -- the look (as the NFSC chip's DEFAULTS)
-    CUBEMAP = "matsys_regressiontest/cubemap",
-    REFLECT = 0.12, PAINT_REFLECT = 0.25, REFLECT_FLOOR = 0.25, RIM = 1, RIM_EXP = 8, GLOSS = 5,
-    FRESNEL = { 0.25, 0.6, 1.0 }, ENV_FRESNEL = 1,
+    TEX_SCALE = 0.5,                                       -- the cars' textures scaled by this (fewer render targets)
 }
 
 return function(choices) for _ in next, NOJIT do end

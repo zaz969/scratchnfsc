@@ -34,55 +34,55 @@ function Inst:count() for _ in next, NOJIT do end return self.n end
 
 function Inst:drop() for _ in next, NOJIT do end
     for _, g in ipairs(self.groups) do for _ in next, NOJIT do end for _, h in ipairs(g.h) do for _ in next, NOJIT do end if h:isValid() then h:remove() end end end
-    self.groups, self.moving, self.set, self.n, self.shown = {}, {}, nil, 0, false
+    self.groups, self.moving, self.set, self.n, self.shown, self.job = {}, {}, nil, 0, false, nil
 end
 
--- the set's holograms for this car; false when the hologram allowance ran out (the made ones go again)
+-- holograms made per frame by all cars together (a car appearing at once cost a frame spike beside the player's car)
+local PER_FRAME = 8
+local budget = PER_FRAME
+function D.beginFrame() for _ in next, NOJIT do end budget = PER_FRAME end
+
+-- the set's holograms for this car, a few a frame: hidden until the whole set is there. False while not complete, or
+-- when the hologram allowance ran out (the made ones go again and the build restarts)
 function Inst:show(set) for _ in next, NOJIT do end
+    local job = self.job
+    if not job then
+        local todo = {}
+        for _, g in pairs(set.groups) do for _ in next, NOJIT do end todo[#todo + 1] = { g = g } end
+        for k, mv in pairs(set.moving) do for _ in next, NOJIT do end for _, g in pairs(mv.groups) do for _ in next, NOJIT do end todo[#todo + 1] = { g = g, key = k } end end
+        job = { todo = todo, i = 1 }
+        self.job, self.set, self.groups, self.moving, self.n, self.shown = job, set, {}, {}, 0, false
+    end
     local B, p = self.body, self.pivot
-    local groups, moving, n = {}, {}, 0
-    local function make(g, key) for _ in next, NOJIT do end
+    while job.i <= #job.todo and budget > 0 do for _ in next, NOJIT do end
+        local item = job.todo[job.i]
+        local g, key = item.g, item.key
         local rec = { g = g, h = {}, key = key }
+        self.groups[#self.groups + 1] = rec
+        if key then self.moving[key] = self.moving[key] or {}; self.moving[key][#self.moving[key] + 1] = rec end
         for _, m in ipairs(g.meshes or {}) do for _ in next, NOJIT do end
             local mats = { B.mats[g.mat], B.sparks[g.mat] }
             for k = 1, 2 do for _ in next, NOJIT do end
                 local mat = mats[k]
                 if mat then
-                    if not holograms.canSpawn() then return nil end
+                    if not holograms.canSpawn() then self:drop(); return false end
                     local h = holograms.create(p:getPos(), p:getAngles(), HOLO_MODEL)
+                    h:setNoDraw(true)
                     h:setRenderBounds(-BOUNDS, BOUNDS)
                     h:setMesh(m)
                     h:setMeshMaterial(mat)
                     h:setParent(p)
                     if k == 2 or g.kind == "blend" or g.kind == "add" then h:setRenderGroup(RENDERGROUP.TRANSLUCENT) end
                     rec.h[#rec.h + 1] = h
-                    n = n + 1
+                    self.n = self.n + 1
+                    budget = budget - 1
                 end
             end
         end
-        return rec
+        job.i = job.i + 1
     end
-    local ok = true
-    for _, g in pairs(set.groups) do for _ in next, NOJIT do end
-        local r = make(g, nil)
-        if not r then ok = false; break end
-        groups[#groups + 1] = r
-    end
-    if ok then
-        for k, mv in pairs(set.moving) do for _ in next, NOJIT do end
-            for _, g in pairs(mv.groups) do for _ in next, NOJIT do end
-                local r = make(g, k)
-                if not r then ok = false; break end
-                groups[#groups + 1] = r
-                moving[k] = moving[k] or {}
-                moving[k][#moving[k] + 1] = r
-            end
-            if not ok then break end
-        end
-    end
-    self.groups, self.moving, self.set, self.n = groups, moving, set, n
-    if not ok then self:drop(); return false end
-    self.shown = true
+    if job.i <= #job.todo then return false end
+    self.job, self.shown = nil, true
     return true
 end
 
@@ -97,8 +97,8 @@ end
 function Inst:think(list, Md, lights) for _ in next, NOJIT do end
     local set = self.body.current
     if not set then self:drop(); return false end
-    if set ~= self.set then
-        self:drop()
+    if set ~= self.set then self:drop() end
+    if set ~= self.set or self.job then
         if not self:show(set) then return false end
     end
     local Mi = invRigid(Md)
@@ -134,6 +134,8 @@ local Siren = {}
 Siren.__index = Siren
 D.Siren = Siren
 local FADE_NEAR, FADE_FAR = 400, 4000                     -- Source units (a siren carries further than an engine)
+local GRACE = 1.5
+D.SIREN_FAR = FADE_FAR
 
 -- want(file) -> bytes or nil
 function Siren.new(want, say) for _ in next, NOJIT do end
@@ -158,12 +160,17 @@ function Siren:file() for _ in next, NOJIT do end
     return p
 end
 -- wanted: {key -> world position} of the cars whose siren plays (the caller picks the nearest few)
-function Siren:frame(wanted) for _ in next, NOJIT do end
+function Siren:frame(wanted, now) for _ in next, NOJIT do end
     for key, ch in pairs(self.ch) do for _ in next, NOJIT do end
-        if not wanted[key] then
-            if ch.snd and ch.snd:isValid() then pcall(ch.snd.stop, ch.snd) end
-            ch.dead = true
-            self.ch[key] = nil
+        if wanted[key] then ch.gone = nil
+        else
+            -- (a channel outlives its car's absence by GRACE s: a missed snapshot or a flag flicker doesn't cut it)
+            ch.gone = ch.gone or now
+            if not now or now - ch.gone > GRACE then
+                if ch.snd and ch.snd:isValid() then pcall(ch.snd.stop, ch.snd) end
+                ch.dead = true
+                self.ch[key] = nil
+            end
         end
     end
     if next(wanted) == nil then return end
@@ -177,6 +184,7 @@ function Siren:frame(wanted) for _ in next, NOJIT do end
             if not path then return end
             ch = { pos = pos }
             self.ch[key] = ch
+            self.starts = (self.starts or 0) + 1
             self.pending = self.pending + 1
             local ok = pcall(bass.loadFile, path, "3d noblock noplay", function(snd) for _ in next, NOJIT do end
                 self.pending = self.pending - 1
@@ -195,6 +203,6 @@ function Siren:frame(wanted) for _ in next, NOJIT do end
         if ch then ch.pos = pos end
     end
 end
-function Siren:destroy() for _ in next, NOJIT do end self:frame({}) end
+function Siren:destroy() for _ in next, NOJIT do end self:frame({}) end        -- (no time: all stop at once)
 
 return D

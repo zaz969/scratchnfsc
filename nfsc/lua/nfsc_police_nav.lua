@@ -32,6 +32,7 @@ local MAX_PTS = 40                   -- points a route sends (the car asks again
 local NEAR_START = 30 * UNITS        -- the farthest area from a car / goal that counts as its area
 local NEAR_GOAL = 60 * UNITS
 local BUDGET = 0.0012                -- s of server CPU per tick for searches
+local budget = BUDGET                -- this tick's: less as the owner's chips near the server quota
 local QUEUE_MAX = 12
 
 local nodes = {}                     -- area id -> { area, x, y, z, ok, pen, edges }
@@ -119,7 +120,7 @@ local function search(fv, tv) for _ in next, NOJIT do end
             closed[n] = true
             count = count + 1
             if count > MAX_EXPAND then NAV.expanded = NAV.expanded + count; return nil end
-            if count % 32 == 0 and cpuUsed() > BUDGET then coroutine.yield() end
+            if count % 32 == 0 and cpuUsed() > budget then coroutine.yield() end
             local gn = g[n]
             for _, b in ipairs(edges(n)) do for _ in next, NOJIT do end
                 if b.ok and not closed[b] then
@@ -141,7 +142,7 @@ local function search(fv, tv) for _ in next, NOJIT do end
     -- the crossings, then the goal; points on a near-straight line dropped (the client skips ahead on sight too)
     local pts = {}
     for i = 1, #chain - 1 do for _ in next, NOJIT do end
-        if i % 16 == 0 and cpuUsed() > BUDGET then coroutine.yield() end
+        if i % 16 == 0 and cpuUsed() > budget then coroutine.yield() end
         pts[#pts + 1] = portal(chain[i], chain[i + 1])
     end
     pts[#pts + 1] = goal
@@ -195,6 +196,9 @@ net.receive("npol_route", function(_, from) for _ in next, NOJIT do end
 end)
 
 hook.add("think", "npol_nav", function() for _ in next, NOJIT do end
+    local load = cpuTotalAverage() / cpuMax()
+    if load > 0.8 then return end                          -- (searches wait: routes come later)
+    budget = load < 0.5 and BUDGET or BUDGET / 3
     if not job then
         local r = table.remove(queue, 1)
         if not r then return end

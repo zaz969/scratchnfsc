@@ -159,7 +159,7 @@ local function avoid(cop, aim, env, now) for _ in next, NOJIT do end
     local dx, dy = aim[1] - cop.p[1], aim[2] - cop.p[2]
     local d = sqrt(dx * dx + dy * dy)
     if d < 1 or not env.ray then return aim end
-    if a.avoidAt and now - a.avoidAt < 0.2 then
+    if a.avoidAt and now - a.avoidAt < 0.2 * (env.slow or 1) then
         if not a.avoidTurn or a.avoidTurn == 0 then return aim end
     else
         a.avoidAt = now
@@ -206,13 +206,14 @@ local function routeAim(cop, goal, env, now, regoal) for _ in next, NOJIT do end
     local R2 = N.ROUTE_REACH * N.ROUTE_REACH
     while i <= #pts and d2_(cop.p, pts[i]) < R2 do for _ in next, NOJIT do end i = i + 1 end
     -- 4x a second: skip ahead to the farthest of the next 3 points in a clear line; lost when the next is hidden
-    if now - (r.seeAt or -9) >= 0.25 then
+    local every = 0.25 * (env.slow or 1)                   -- (env.slow: 2 under CPU load)
+    if now - (r.seeAt or -9) >= every then
         r.seeAt = now
         local from = { cop.p[1], cop.p[2], cop.p[3] + 0.6 }
         local function clear(q) for _ in next, NOJIT do end return env.ray(from, { q[1], q[2], q[3] + 0.6 }) end
         local wide = env.rayWide or env.ray                 -- (shortcuts as wide as the car: no clipped corners)
         for j = min(#pts, i + 3), i + 1, -1 do for _ in next, NOJIT do end if wide(from, { pts[j][1], pts[j][2], pts[j][3] + 0.6 }) then i = j; break end end
-        if i <= #pts and not clear(pts[i]) then r.lostT = (r.lostT or 0) + 0.25 else r.lostT = 0 end
+        if i <= #pts and not clear(pts[i]) then r.lostT = (r.lostT or 0) + every else r.lostT = 0 end
         if r.lostT > N.ROUTE_LOST or (i <= #pts and d2_(cop.p, pts[i]) > N.ROUTE_FAR * N.ROUTE_FAR) then
             r.lost = true
             if now - (a.lostAt or -99) < N.LOST_AGAIN then a.navPause, a.route = now + N.LOST_PAUSE, nil end
@@ -343,7 +344,7 @@ function Dir:detect(cops, suspects, env) for _ in next, NOJIT do end
     end
     self.scanAt = (self.scanAt or 0) - 1
     if self.scanAt > 0 then return nil end
-    self.scanAt = 8                                         -- (frames between sight scans: traces cost)
+    self.scanAt = 8 * (env.slow or 1)                       -- (frames between sight scans: traces cost)
     local lim = self.C.SPEED_LIMIT or 22
     local R = min(self.C.SIGHT or 90, N.SIGHT)
     for _, s in ipairs(suspects) do for _ in next, NOJIT do end
@@ -507,7 +508,7 @@ function Dir:pursue(dt, cops, s, env) for _ in next, NOJIT do end
     -- sight: each car's time since it saw the suspect (traced 4x a second); T = the least
     self.sightAt = (self.sightAt or 0) - dt
     local scan = self.sightAt <= 0
-    if scan then self.sightAt = 0.25 end
+    if scan then self.sightAt = 0.25 * (env.slow or 1) end
     local T = 99
     for _, cop in pairs(cops) do for _ in next, NOJIT do end
         local a = cop.ai
@@ -538,7 +539,7 @@ function Dir:pursue(dt, cops, s, env) for _ in next, NOJIT do end
     local count = 0
     for _, cop in pairs(cops) do for _ in next, NOJIT do end if cop.p then count = count + 1 end end
     local want = min(N.PATROL_CARS[self.heat], self.C.MAX_COPS or 4)
-    if self.mode == 1 and count < want and self.t >= self.spawnAt then
+    if self.mode == 1 and count < want and self.t >= self.spawnAt and (env.level or 0) < 3 then   -- (no backups under load)
         self.spawnAt = self.t + N.SPAWN_EVERY[self.heat]
         local sp = sqrt(s.v[1] * s.v[1] + s.v[2] * s.v[2])
         local bx, by = -s.f[1], -s.f[2]
@@ -658,7 +659,7 @@ function Dir:command(cmd, env, suspects) for _ in next, NOJIT do end
     elseif c == "go" then self.stopped = false; return "police go"
     elseif c == "status" then
         local st = self:status()
-        return string.format("mode %d heat %d units %d bust %.2f evade %.2f formation %d %s", st.mode, st.heat, st.cops, st.bust, st.evade, st.form, st.name)
+        return string.format("mode %d heat %d units %d bust %.2f evade %.2f formation %d %s", st.mode, st.heat, st.cops, st.bust, st.evade, st.form, st.name) .. (env.loadText and (" | " .. env.loadText()) or "")
     end
     return "unknown: " .. c
 end

@@ -82,6 +82,11 @@ function Body.new(dat, opts) for _ in next, NOJIT do end
     self.dirty = false                                     -- pieces placed since the last paint
     self.dead = false
     self.noShow = opts.noShow                              -- (Body:think: build only, the caller shows the sets)
+    -- opts.plain (the police chip): as few materials and render targets as possible (40 / 20 per owner, shared with
+    -- the car chip): no finishes (no envmap, phong, rim, flakes), every texture on the atlas at opts.texScale, one
+    -- material per (kind, page), the copy material only while painting
+    self.plain = opts.plain
+    self.texScale = opts.plain and opts.texScale or 1
     return self
 end
 
@@ -451,6 +456,10 @@ local function pieceSpec(self, texHash, c, effect, dyn) for _ in next, NOJIT do 
     local fill, mul, colq, a = colourFields(c, effect)
     local spec = { tex = h, want = texHash, t = t, car = car, kind = kind, ref = ref, direct = direct, dyn = dyn, effect = effect,
         fill = fill, mul = mul, col = colq, a = a, fin = dyn and finishOf(c, effect, self.finK) or nil }
+    if self.plain then
+        spec.direct, spec.fin = false, nil
+        spec.ref = spec.kind == "test" and 128 or 0
+    end
     -- (a picture the chip makes, kid "img": one identity for every new picture, so a new one repaints the piece in place)
     local tk = t and (((dyn or t.kid == "img") and t.kid) or (t.sheet .. "/" .. t.x .. "/" .. t.y)) or "-"
     if dyn then
@@ -500,8 +509,8 @@ local function skylineAdd(sky, x, y, W, H) for _ in next, NOJIT do end
     return m
 end
 local function place(self, sp) for _ in next, NOJIT do end
-    local t = sp.t
-    local w, h = min(t.w, PAGE), min(t.h, PAGE)              -- (a car-shader texture past a page: scaled to it)
+    local t, k = sp.t, self.texScale
+    local w, h = min(max(1, floor(t.w * k + 0.5)), PAGE), min(max(1, floor(t.h * k + 0.5)), PAGE)  -- (past a page: scaled to it)
     local gx = w + 2 * GUTTER <= PAGE and GUTTER or floor((PAGE - w) / 2)
     local gy = h + 2 * GUTTER <= PAGE and GUTTER or floor((PAGE - h) / 2)
     local W, H = w + 2 * gx, h + 2 * gy
@@ -766,6 +775,16 @@ function Body:offscreen() for _ in next, NOJIT do end
         end
     end
     self.repaintPages, self.repaintAt = rp, rp and at or nil
+    if self.plain and not self.repaintAt and self.copy then self.copy:destroy(); self.copy = nil end
+end
+
+-- the user materials and render targets this body holds now
+function Body:resources() for _ in next, NOJIT do end
+    local m, r = self.copy and 1 or 0, 0
+    for _ in pairs(self.mats) do for _ in next, NOJIT do end m = m + 1 end
+    for _ in pairs(self.sparks) do for _ in next, NOJIT do end m = m + 1 end
+    for _ in pairs(self.rt[1]) do for _ in next, NOJIT do end r = r + 1 end
+    return m, r
 end
 
 function Body:target(buf, page) for _ in next, NOJIT do end
@@ -881,6 +900,7 @@ local KIND_FLAGS = { solid = F_NOCULL, test = F_NOCULL + F_ALPHATEST, blend = F_
 function Body:materialFor(sp, fin) for _ in next, NOJIT do end
     local key
     fin = sp.dyn and sp.fin or fin
+    if self.plain then fin = nil end
     if sp.direct then
         key = "direct:" .. sp.key .. (fin and not sp.dyn and ("~" .. fin.key) or "")
     else
@@ -1382,7 +1402,7 @@ function Body:think(list, Md, pivot, lights) for _ in next, NOJIT do end
         local slice = U.slice(SLICE)
         while self.thread and slice > 0 and timer.systime() - from < slice do for _ in next, NOJIT do end
             local ok, res = pcall(coroutine.resume, self.thread)
-            if not ok then self.dead = true; self.thread = nil; error("the car's body failed: " .. tostring(res)) end
+            if not ok then self.dead = true; self.thread = nil; error("the car's body failed: " .. tostring(type(res) == "table" and (res.message or res[1]) or res)) end
             -- (Starfall's resume is unprotected and returns only what's yielded: the set is stored by the coroutine)
             if coroutine.status(self.thread) == "dead" then self.thread = nil end
         end
