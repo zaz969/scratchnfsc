@@ -2,6 +2,8 @@
 --@client
 NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over)
 -- The police chip's client part. Police cars are AI only (nobody drives them):
+--  * the cars' models depend on the heat (nfsc_police_ai.lua N.CARS): each is loaded when first wanted, a body no car
+--    has used for MODEL_KEEP s is destroyed;
 --  * the chip OWNER's client runs everything that thinks: the pursuit director and each car's driving
 --    (nfsc_police_ai.lua) and each car's physics (nfsc_chassis.lua at the game's fixed 1/60 step, an AI car: the
 --    game's direct steering, no player steering controller), its contacts (Source's world by traces; other police
@@ -31,7 +33,13 @@ local UNITS = CONFIG.UNITS
 local RAD_DEG = 180 / math.pi
 local INTERP = 0.3              -- s behind the newest snapshot the watchers draw (snapshots every SNAP_EVERY steps)
 local SNAP_EVERY = 6            -- sim steps per snapshot: 10 a second (half that under load)
-local COP_BYTES = 40            -- a car's record in a snapshot
+local COP_BYTES = 42            -- a car's record in a snapshot (nfsc_police_sv.lua reads the positions)
+local MODEL_KEEP = 30           -- s a model no car uses stays loaded
+-- damage (CHIP DESIGN): a contact's closing speed v adds DMG_K (v - DMG_MIN)^2 / health; 1 = disabled. A car stands
+-- about five rams at 15 m/s or two at 25 m/s, and no one hit takes more than HIT_MAX; walls count a quarter, other
+-- police cars not at all (their formations touch all the time), the Rhino stands three times as much
+local DMG_MIN, DMG_K, DMG_WALL, HIT_MAX, RHINO_HEALTH = 3, 1 / 700, 0.25, 0.7, 3
+local WRECK_STAY = 6            -- s a disabled car stays at most (it goes sooner once the owner can't see it)
 local WATCH_TICK = 1 / 30       -- a car's render tick near the eye (place and wheels); slower farther away
 local BUILD_FAR = 350           -- m: a car farther than this from the eye is not drawn (its holograms go)
 local BUILD_NEAR = 320          -- m: and comes back nearer than this (no flicker on the line)
@@ -44,7 +52,7 @@ local SIRENS = 2                -- sirens heard at once (bass channels: 20 per o
 local me = player()
 local OWNER = me == owner()
 local state = {
-    car = nil, gen = nil, wantCar = nil, wantGen = nil, origin = nil, chipIdx = nil,
+    carOnly = nil, gen = nil, wantGen = nil, origin = nil, chipIdx = nil,
     arrived = {}, cops = {}, snaps = {}, suspects = {}, nfscCars = {}, simT = 0, steps = 0, level = 0,
     pstate = nil,
 }
@@ -57,7 +65,7 @@ local failedSaid = {}
 local function failed(what, e) for _ in next, NOJIT do end
     local m = errText(e)
     if string.find(m, "material", 1, true) and string.find(m, "limit", 1, true) or string.find(m, "maximum user materials", 1, true) then
-        what, m = "materials", "material limit: your other chips use the rest (the police body needs about 6); raise it in your console: sf_render_usermaterials_max_cl 128"
+        what, m = "materials", "material limit: your other chips use the rest (the police bodies need about 10); raise it in your console: sf_render_usermaterials_max_cl 128"
     end
     if not failedSaid[what] then failedSaid[what] = true; say(what .. ": " .. m) end
 end
@@ -168,6 +176,8 @@ local function writeSnaps(list, t) for _ in next, NOJIT do end
         for i = 1, 4 do for _ in next, NOJIT do end net.writeInt(U.clamp(floor(c.wheels[i].comp * 800 + 0.5), -127, 127), 8) end
         net.writeInt(q16(c:wSpeed(0), 50), 16); net.writeInt(q16(c:wSpeed(2), 50), 16)
         net.writeInt(q16(((c.ackL or 0) + (c.ackR or 0)) * 0.5, 10000), 16)
+        net.writeUInt(cop.modelId, 8)
+        net.writeUInt(floor(U.clamp(cop.dmg or 0, 0, 1) * 255), 8)
     end
 end
 local function readSnaps() for _ in next, NOJIT do end
@@ -184,6 +194,8 @@ local function readSnaps() for _ in next, NOJIT do end
         for i = 1, 4 do for _ in next, NOJIT do end s.comp[i] = net.readInt(8) / 800 end
         s.spinF, s.spinR = net.readInt(16) / 50, net.readInt(16) / 50
         s.ack = net.readInt(16) / 10000
+        s.model = PD.MODELS[net.readUInt(8)]
+        s.dmg = net.readUInt(8) / 255
         out.cars[s.slot] = s
     end
     return out
@@ -213,23 +225,43 @@ local function applySnap(c, a, b, t) for _ in next, NOJIT do end
     c.engine.gear = 2
 end
 
--- ------------------------------------------------------------------ the shared model
--- state.phys / state.body (noShow) / state.post: one per chip (one model). Each car: its own Car (the sim's or a proxy),
--- render state, draw info, pivot, Inst and flare set.
-local model = nil
-local function newCopVisual(slot) for _ in next, NOJIT do end
-    local cop = { slot = slot, flags = 0, wacc = 0 }
+-- ------------------------------------------------------------------ the shared models
+-- phys[car] = a car's physics (nfsc_chassis prepare); bodies[name] = its model: one shared Body (noShow, plain) and the
+-- resting car it is built from. Each police car: its own Car (the sim's or a proxy), render state, draw info, pivot,
+-- Inst. wanted[car] = loading.
+local phys, bodies, wanted, loadFails = {}, {}, {}, {}
+local prepared = {}                     -- physics ready, the body still to come
+local siren = PD.Siren.new(wantQuiet, say)
+local MODEL_ID = {}
+for i, n in ipairs(PD.MODELS) do for _ in next, NOJIT do end MODEL_ID[n] = i end
+local function bodyName(car) for _ in next, NOJIT do end return PD.BODY[car] or car end
+-- true once a car of this model can be made; else it is asked for (loadStep)
+local function ready(car) for _ in next, NOJIT do end
+    if not car or loadFails[car] then return false end
+    local ph, bo = phys[car], bodies[bodyName(car)]
+    if ph and bo then bo.used = timer.realtime(); return true end
+    if not wanted[car] then
+        wanted[car] = true
+        prefetch(car .. ".json", 1); prefetch(bodyName(car) .. ".dat", 1)
+    end
+    return false
+end
+
+local function newCopVisual(slot, car) for _ in next, NOJIT do end
+    local cop = { slot = slot, flags = 0, wacc = 0, model = car, modelId = MODEL_ID[car], dmg = 0 }
     cop.pivot = holograms.create(worldOf({ 0, 0, -1000 }), Angle(), "models/hunter/blocks/cube025x025x025.mdl")
     cop.pivot:setNoDraw(true)
-    cop.inst = PD.Inst.new(model.body, cop.pivot)
+    cop.bodyRec = bodies[bodyName(car)]
+    cop.inst = PD.Inst.new(cop.bodyRec.body, cop.pivot)
     return cop
 end
 local function attachCar(cop, car) for _ in next, NOJIT do end
+    local body = cop.bodyRec.body
     cop.car = car
-    cop.rend = R.CarRender.new(model.phys, car)
+    cop.rend = R.CarRender.new(phys[cop.model], car)
     cop.rend.lite = true
-    cop.info = DR.CarDrawInfo.new(model.body.body, model.phys, { game = 6, allZones = true, fixedLod = true,
-        ec = DR.ecRender(model.body.body, model.body.head.ec) })
+    cop.info = DR.CarDrawInfo.new(body.body, phys[cop.model], { game = 6, allZones = true, fixedLod = true,
+        ec = DR.ecRender(body.body, body.head.ec) })
 end
 local function dropCop(cop) for _ in next, NOJIT do end
     if cop.inst then cop.inst:drop() end
@@ -274,6 +306,24 @@ local function sweepPoints(car) for _ in next, NOJIT do end
     end
     return out
 end
+-- the director's clock (the AI compares contact times with it)
+local function dirTime() for _ in next, NOJIT do end return state.dir and state.dir.t or 0 end
+-- a car's damage from a contact at closing speed (the owner)
+local function damage(cop, speed, scale) for _ in next, NOJIT do end
+    if not cop or cop.wrecked or speed <= DMG_MIN then return end
+    local now = timer.realtime()
+    if now - (cop.dmgAt or -9) < 0.25 then return end          -- (a crash touches for several steps: counted once)
+    cop.dmgAt = now
+    local health = (CONFIG.COP_HEALTH or 1) * (cop.rhino and RHINO_HEALTH or 1)
+    cop.dmg = min(1, cop.dmg + min(HIT_MAX, DMG_K * (speed - DMG_MIN) ^ 2 * (scale or 1)) / max(0.01, health))
+    report.maxDamage = max(report.maxDamage or 0, cop.dmg)
+    if cop.dmg >= 1 then
+        cop.wrecked, cop.wreckAt = true, now
+        report.wrecks = (report.wrecks or 0) + 1
+        say((cop.rhino and "Rhino" or "police unit") .. " disabled")
+    end
+end
+
 -- impacts: heard here and by everyone else
 local hits = { at = 0 }
 local function impact(speed, cop) for _ in next, NOJIT do end
@@ -310,7 +360,7 @@ local function wallSweep(cop, from) for _ in next, NOJIT do end
         local d = push + CONTACT_SLOP
         b.pos = { b.pos[1] + pn[1] * d, b.pos[2] + pn[2] * d, b.pos[3] + pn[3] * d }
     end
-    if top > 0 then impact(top, cop) end
+    if top > 0 then impact(top, cop); damage(cop, top, DMG_WALL) end
 end
 
 -- one car-sized trace over the frame's path: only a hit makes the steps' 10-point sweeps run
@@ -448,8 +498,9 @@ net.receive("npol_bump", function() for _ in next, NOJIT do end
     local p = { b.pos[1] + U.clamp(f[4], -5, 5), b.pos[2] + U.clamp(f[5], -5, 5), b.pos[3] + U.clamp(f[6], -5, 5) }
     kick(b, arm(b, p), J)
     b.pos = { b.pos[1] + U.clamp(f[7], -0.5, 0.5), b.pos[2] + U.clamp(f[8], -0.5, 0.5), b.pos[3] + U.clamp(f[9], -0.5, 0.5) }
-    if cop.ai then cop.ai.rammedBy = id; cop.ai.hitAt = now end
+    if cop.ai then cop.ai.rammedBy = id; cop.ai.hitAt = now; cop.ai.contactKey, cop.ai.contactAt = "nfsc:" .. id, dirTime() end
     impact(f[10], cop)
+    damage(cop, f[10])
 end)
 local pendingBumps, bumpSent = {}, 0
 local function flushBumps() for _ in next, NOJIT do end
@@ -493,8 +544,9 @@ local function contacts(cop, from) for _ in next, NOJIT do end
             s.push = { -n[1] * dd, -n[2] * dd, -n[3] * dd }
             s.speed = max(s.speed, speed)
             bumpOnce[q.id .. ":" .. cop.slot] = timer.realtime()
-            if cop.ai then cop.ai.contactKey, cop.ai.contactAt = "nfsc:" .. q.id, timer.realtime() end
+            if cop.ai then cop.ai.contactKey, cop.ai.contactAt = "nfsc:" .. q.id, dirTime() end
             impact(speed, cop)
+            damage(cop, speed)
         end
     end
     -- plain vehicles of suspects (not NFSC cars): immovable boxes (Starfall can't push another player's vehicle)
@@ -502,25 +554,28 @@ local function contacts(cop, from) for _ in next, NOJIT do end
         if s.kind == "veh" and s.box then
             local J, _, _, speed = carHit(b, car.dims, s.box)
             if J then
-                if cop.ai then cop.ai.contactKey, cop.ai.contactAt = s.key, timer.realtime() end
+                if cop.ai then cop.ai.contactKey, cop.ai.contactAt = s.key, dirTime() end
                 impact(speed, cop)
+                damage(cop, speed)
             end
         end
     end
 end
 
 -- a new police car at W point pW facing W yaw (radians), settled on the ground
-local function spawnCop(pW, yaw) for _ in next, NOJIT do end
-    if not model then return nil end
+local function spawnCop(pW, yaw, name, rhino) for _ in next, NOJIT do end
+    if not ready(name) then return nil end
     local slot
-    for i = 1, CONFIG.MAX_COPS do for _ in next, NOJIT do end if not state.cops[i] then slot = i; break end end
+    if rhino then slot = not state.cops[CONFIG.MAX_COPS + 1] and CONFIG.MAX_COPS + 1 or nil   -- (a place of its own)
+    else for i = 1, CONFIG.MAX_COPS do for _ in next, NOJIT do end if not state.cops[i] then slot = i; break end end end
     if not slot then return nil end
     -- one car at a time (a car's holograms and physics set up at once are a frame spike beside the player's car)
     local now = timer.realtime()
     if now - (state.spawnedAt or -9) < 0.5 then return nil end
     for _, o in pairs(state.cops) do for _ in next, NOJIT do end if o.inst.job then return nil end end
     state.spawnedAt = now
-    local sim = NFSC.Sim.new(model.phys, { ground = ground, player = false })
+    local ph = phys[name]
+    local sim = NFSC.Sim.new(ph, { ground = ground, player = false })
     local c = sim.car
     local gz = groundZ(pW) or pW[3]
     local p = fromW({ pW[1], pW[2], gz })
@@ -531,10 +586,14 @@ local function spawnCop(pW, yaw) for _ in next, NOJIT do end
     c.body.q = { 0, math.sin(a * 0.5), 0, math.cos(a * 0.5) }
     c.body.M = NFSC.quatToRows(c.body.q)
     c.body.Iinv = c.body:worldInvInertia()
-    local cop = newCopVisual(slot)
-    cop.sim, cop.active, cop.flags = sim, true, 2
+    local cop = newCopVisual(slot, name)
+    cop.sim, cop.active, cop.flags, cop.rhino = sim, true, 2, rhino or nil
     attachCar(cop, c)
     cop.ai = AI.newCar(slot)
+    -- (copsuvl is the roadblock SUV, 50 km/h in the game: without roadblocks it chases as the patrol SUV)
+    cop.ai.av = AI.N.AIVEH[name == "copsuvl" and "copsuvpatrol" or name] or AI.N.AIVEH.default
+    cop.ai.maxSteer = (ph.attrs.tires.STEERING or 1) * AI.N.MAX_STEER_DEG * math.pi / 180
+    report.spawned = (report.spawned or "") .. name .. (rhino and "(rhino)" or "") .. ","
     state.cops[slot] = cop
     sim.beforeIntegrate = function(car) for _ in next, NOJIT do end cop.from = cop.near and sweepPoints(car) or nil end
     sim.afterIntegrate = function() for _ in next, NOJIT do end contacts(cop, cop.from); cop.from = nil end
@@ -629,7 +688,8 @@ local function rayWide(a, b) for _ in next, NOJIT do end
 end
 local env = {
     los = los, ground = groundZ, say = say, ray = ray, rayWide = rayWide,
-    spawn = function(pW, yaw) for _ in next, NOJIT do end return spawnCop(pW, yaw) end,
+    spawn = function(pW, yaw, name, rhino) for _ in next, NOJIT do end return spawnCop(pW, yaw, name, rhino) end,
+    ready = ready,
     despawn = function(cop) for _ in next, NOJIT do end despawnCop(cop) end,
     eye = function() for _ in next, NOJIT do end return wOf(eyePos()) end,
     home = function() for _ in next, NOJIT do end return { 0, 0, 0 } end,
@@ -655,9 +715,9 @@ function env.askRoute(cop, goal) for _ in next, NOJIT do end
     if seq then navWant[cop.slot] = { seq = seq, goal = { goal[1], goal[2], goal[3] }, cop = cop } end
 end
 -- a car spawned at the navmesh spot nearest W point q (facing yaw); then(cop) once it is there
-function env.askSpot(q, yaw, andThen) for _ in next, NOJIT do end
+function env.askSpot(q, yaw, andThen, name, rhino) for _ in next, NOJIT do end
     local seq = navAsk(1, 0, q, q)
-    if seq then spotWant[seq] = { q = { q[1], q[2], q[3] }, yaw = yaw, andThen = andThen } end
+    if seq then spotWant[seq] = { q = { q[1], q[2], q[3] }, yaw = yaw, andThen = andThen, name = name, rhino = rhino } end
     return seq ~= nil
 end
 net.receive("npol_route", function() for _ in next, NOJIT do end
@@ -670,7 +730,7 @@ net.receive("npol_route", function() for _ in next, NOJIT do end
         spotWant[seq] = nil
         if not w then return end
         report.navSpots = (report.navSpots or 0) + (n > 0 and 1 or 0)
-        local cop = spawnCop(n > 0 and pts[1] or w.q, w.yaw)      -- (no area near: where the ground was found)
+        local cop = spawnCop(n > 0 and pts[1] or w.q, w.yaw, w.name, w.rhino)  -- (no area near: where the ground was found)
         if w.andThen then w.andThen(cop) end
         return
     end
@@ -721,8 +781,10 @@ end)
 -- one owner frame: suspects, the director, each car's driving and physics, snapshots
 local function ownerFrame(dt) for _ in next, NOJIT do end
     if not state.dir then
-        state.dir = AI.Director.new(CONFIG, { maxSteer = model.phys.attrs.tires.STEERING })
-        state.timer = NFSC.FrameTimer.new(model.phys.exe.consts)
+        local first = CONFIG.CAR or AI.N.CARS[U.clamp(floor(CONFIG.HEAT or 1), 1, 5)][1][1]
+        if not ready(first) then return end
+        state.dir = AI.Director.new(CONFIG, {})
+        state.timer = NFSC.FrameTimer.new(phys[first].exe.consts)
     end
     local dir = state.dir
     local lv = state.level
@@ -737,7 +799,7 @@ local function ownerFrame(dt) for _ in next, NOJIT do end
     for _, cop in pairs(state.cops) do for _ in next, NOJIT do end
         local sim = cop.sim
         local hold = false
-        if sim and lv >= 2 and cop.p then                     -- under load: stopped cars and far ones hold still
+        if sim and lv >= 2 and cop.p and not cop.rhino then                     -- under load: stopped cars and far ones hold still
             local function far(q) for _ in next, NOJIT do end local x, y = cop.p[1] - q[1], cop.p[2] - q[2]; return x * x + y * y > 150 * 150 end
             hold = (cop.speed < 0.3 and (cop.ai.throttle or 0) == 0) or (far(eye) and (not (s and s.p) or far(s.p)))
             held = held or hold
@@ -746,7 +808,16 @@ local function ownerFrame(dt) for _ in next, NOJIT do end
             local inp, ai = sim.car.input, cop.ai
             inp.throttle, inp.brake, inp.steer, inp.handbrake = ai.throttle or 0, ai.brake or 0, ai.steer or 0, ai.handbrake or 0
             inp.nos = 0
-            cop.flags = (ai.siren and 1 or 0) + 2 + ((inp.brake > 0.1) and 4 or 0)
+            if cop.wrecked then                                -- (disabled: coasts, then stops; lights and siren off)
+                inp.throttle, inp.steer = 0, 0
+                inp.brake, inp.handbrake = 0, cop.speed and cop.speed < 6 and 1 or 0
+                ai.mode, ai.siren = "wrecked", false
+                cop.flags = 8
+                local gone = timer.realtime() - cop.wreckAt
+                if gone > WRECK_STAY or (gone > 2 and cop.p and not los(eye, { cop.p[1], cop.p[2], cop.p[3] + 1 })) then cop.gone = true end
+            else
+                cop.flags = (ai.siren and 1 or 0) + 2 + ((inp.brake > 0.1) and 4 or 0)
+            end
             -- on its side or roof for 3 s (the game's TooDamaged / reset): the car goes, the director sends another
             local up = sim.car.body.M[2][2]
             if up < 0.4 then cop.flipT = (cop.flipT or 0) + dt else cop.flipT = 0 end
@@ -806,14 +877,18 @@ local function watcherFrame(dt) for _ in next, NOJIT do end
         local sa = a.cars[slot] or sb
         seen[slot] = true
         local cop = state.cops[slot]
-        if not cop then
-            cop = newCopVisual(slot)
-            attachCar(cop, NFSC.Car.new(model.phys, { ground = ground, player = false }))
+        if cop and cop.model ~= sb.model then dropCop(cop); cop = nil end   -- (the slot has another car now)
+        if not cop and ready(sb.model) then
+            cop = newCopVisual(slot, sb.model)
+            attachCar(cop, NFSC.Car.new(phys[sb.model], { ground = ground, player = false }))
             state.cops[slot] = cop
         end
-        cop.active, cop.missT = true, nil
-        cop.flags = sb.flags
-        applySnap(cop.car, sa, sb, t)
+        if cop then
+            cop.active, cop.missT = true, nil
+            cop.flags, cop.dmg = sb.flags, sb.dmg
+            if sa.model ~= sb.model then sa = sb end
+            applySnap(cop.car, sa, sb, t)
+        end
     end
     for slot, cop in pairs(state.cops) do for _ in next, NOJIT do end
         if not seen[slot] then
@@ -826,7 +901,7 @@ end
 -- ------------------------------------------------------------------ drawing (every client)
 local holoBudget = 0
 local function eyeView() for _ in next, NOJIT do end
-    local vw = { id = 1, min = model.phys.render.draw.VIEW_MIN, dt = timer.frametime() }
+    local vw = { id = 1, min = phys[next(phys)].render.draw.VIEW_MIN, dt = timer.frametime() }
     local o, ang, fov = eyePos(), eyeAngles(), 90
     local ok, setup = pcall(render.getViewSetup)
     if ok and setup then o, ang, fov = setup.origin, setup.angles, setup.fov or 90 end
@@ -905,7 +980,7 @@ end
 -- the sirens, apart from the drawing (a car not drawn under load still sounds). The SIRENS nearest cars with their
 -- siren on; a car playing counts 20 % nearer, so two cars changing places don't restart the sound.
 local function sirenFrame() for _ in next, NOJIT do end
-    local S = model.siren
+    local S = siren
     local eye = wOf(eyePos())
     local list, pos = {}, {}
     for slot, cop in pairs(state.cops) do for _ in next, NOJIT do end
@@ -933,7 +1008,7 @@ local function lampFrame() for _ in next, NOJIT do end
     local left, right = PD.flash(timer.curtime())
     for _, cop in pairs(state.cops) do for _ in next, NOJIT do end
         local on = cop.active and bit.band(cop.flags, 1) ~= 0
-        cop.inst:flash(model.lamps, on and left, on and right)
+        cop.inst:flash(cop.bodyRec.lamps, on and left, on and right, failed)
     end
 end
 
@@ -958,90 +1033,123 @@ end)
 
 -- ------------------------------------------------------------------ setup, load, hooks
 net.receive("npol_setup", function() for _ in next, NOJIT do end
-    local name, gen = net.readString(), net.readUInt(16)
+    local only, gen = net.readString(), net.readUInt(16)
     local o = net.readVector()
     state.origin = { o[1], o[2], o[3] }
     state.chipIdx = net.readUInt(16)
     env.nav = net.readBool() and CONFIG.NAVMESH ~= false
     filterIdx = { [state.chipIdx] = true }
-    state.wantCar, state.wantGen = name, gen
+    state.carOnly, state.wantGen = only ~= "" and only or nil, gen
 end)
 net.start("npol_hello")
 net.send()
 
-local function loadModel() for _ in next, NOJIT do end
-    local c = state.wantCar
-    if state.pf ~= c then
-        state.pf = c
-        prefetch(c .. ".json", 1); prefetch(c .. ".dat", 1)
-        prefetch("snd/siren_mb.abk.dat", 2)
+-- one wanted car's physics and, if no other car shares it, its body: a frame each (a spike beside the player's car)
+local function loadCar(car) for _ in next, NOJIT do end
+    local bn = bodyName(car)
+    local ph = prepared[car]
+    if not ph then
+        local pj = want(car .. ".json")
+        if not pj or not U.mayBig("json", #pj) then return false end
+        ph = NFSC.prepare(U.big("json", #pj, json.decode, pj, true))
+        local X = ph.camera.exe
+        CAM.setTables({ consts = X.consts, asin_tbl = X.asin_tbl, asin_levels = X.asin_levels, atan0 = ph.exe.atan0 })
+        prepared[car] = ph
+        state.arrived[car .. ".json"] = nil
+        if not bodies[bn] then return false end
     end
-    dl:pump()
-    local pj, dat = want(c .. ".json"), want(c .. ".dat")
-    if not (pj and dat) then return false end
-    if not U.mayBig("json", #pj + #dat * 0.01) then return false end
-    local phys = NFSC.prepare(U.big("json", #pj + #dat * 0.01, json.decode, pj, true))
-    local X = phys.camera.exe
-    CAM.setTables({ consts = X.consts, asin_tbl = X.asin_tbl, asin_levels = X.asin_levels, atan0 = phys.exe.atan0 })
-    local body = Body.new(dat, { units = UNITS, name = "pol_" .. c, noShow = true, plain = true, texScale = CONFIG.TEX_SCALE })
-    state.arrived[c .. ".json"], state.arrived[c .. ".dat"] = nil, nil
-    model = { name = c, phys = phys, body = body, siren = PD.Siren.new(wantQuiet, say) }
-    -- the build's draw list: a resting car of this model (a car of its own, never shown)
-    local car = NFSC.Car.new(phys, { ground = NFSC.FlatGround.new(0), player = false })
-    car.body.pos = { 0, car:spawnHeight(0), 0 }
-    model.restRend = R.CarRender.new(phys, car); model.restRend.lite = true
-    model.restInfo = DR.CarDrawInfo.new(body.body, phys, { game = 6, allZones = true, fixedLod = true, ec = DR.ecRender(body.body, body.head.ec) })
-    model.lamps = PD.lampSpots(model.restInfo, UNITS)
-    report.lampSpots = #model.lamps
-    say(c .. " loaded")
+    if not bodies[bn] then
+        local dat = want(bn .. ".dat")
+        if not dat or not U.mayBig("json", #dat * 0.01) then return false end
+        local body = Body.new(dat, { units = UNITS, name = "pol_" .. bn, noShow = true, plain = true, texScale = CONFIG.TEX_SCALE })
+        -- the build's draw list: a resting car of this model (a car of its own, never shown)
+        local rest = NFSC.Car.new(ph, { ground = NFSC.FlatGround.new(0), player = false })
+        rest.body.pos = { 0, rest:spawnHeight(0), 0 }
+        local restRend = R.CarRender.new(ph, rest); restRend.lite = true
+        bodies[bn] = { name = bn, body = body, phys = ph, restRend = restRend, used = timer.realtime(),
+            restInfo = DR.CarDrawInfo.new(body.body, ph, { game = 6, allZones = true, fixedLod = true, ec = DR.ecRender(body.body, body.head.ec) }),
+            lamps = PD.lampSpots(bn, UNITS) }
+        report.lampSpots = #bodies[bn].lamps
+        state.arrived[bn .. ".dat"] = nil
+    end
+    phys[car], prepared[car] = ph, nil
+    say(car .. " loaded")
     return true
 end
-local function unloadModel() for _ in next, NOJIT do end
-    for _, cop in pairs(state.cops) do for _ in next, NOJIT do end pcall(dropCop, cop) end
-    state.cops, state.counted = {}, nil
-    if model then
-        pcall(model.body.destroy, model.body)
-        pcall(model.siren.destroy, model.siren)
+local function loadStep() for _ in next, NOJIT do end
+    local car = next(wanted)
+    if not car then return end
+    local ok, done = pcall(loadCar, car)
+    if not ok then
+        loadFails[car], wanted[car] = true, nil
+        say("load failed (" .. car .. "): " .. errText(done))
+    elseif done then wanted[car] = nil end
+end
+-- bodies no car has used for a while go (their materials and render targets with them)
+local function freeModels() for _ in next, NOJIT do end
+    local now = timer.realtime()
+    for _, cop in pairs(state.cops) do for _ in next, NOJIT do end cop.bodyRec.used = now end
+    for bn, bo in pairs(bodies) do for _ in next, NOJIT do end
+        if now - bo.used > MODEL_KEEP and next(bodies, next(bodies)) ~= nil then
+            pcall(bo.body.destroy, bo.body)
+            bodies[bn] = nil
+            for car in pairs(phys) do for _ in next, NOJIT do end if bodyName(car) == bn then phys[car] = nil end end
+            return
+        end
     end
-    model = nil
+end
+local function unloadAll() for _ in next, NOJIT do end
+    for _, cop in pairs(state.cops) do for _ in next, NOJIT do end pcall(dropCop, cop) end
+    state.cops = {}
+    for _, bo in pairs(bodies) do for _ in next, NOJIT do end pcall(bo.body.destroy, bo.body) end
+    phys, bodies, wanted, loadFails, prepared = {}, {}, {}, {}, {}
+    state.dir = nil
+    pcall(siren.destroy, siren)
 end
 
--- the shared body is built from the resting car's draw list (paced by Body:think; nothing shown by it)
-local function buildTick() for _ in next, NOJIT do end
-    local rr = model.restRend
-    if not model.restList then
+-- a shared body is built from its resting car's draw list (paced by Body:think; nothing shown by it)
+local function buildTick(bo) for _ in next, NOJIT do end
+    local rr = bo.restRend
+    if not bo.restList then
         rr.frameDt = 1 / 60
         rr:simStep(1 / 60); rr:worldUpdate(1 / 60); rr:update(1 / 60)
-        local vw = { id = 1, min = model.phys.render.draw.VIEW_MIN, dt = 1 / 60, camPos = { -6, 3, 1.5 }, camFwd = { 1, 0, 0 }, F = 960 }
-        local list = DR.draw(model.restInfo, vw, rr)
+        local vw = { id = 1, min = bo.phys.render.draw.VIEW_MIN, dt = 1 / 60, camPos = { -6, 3, 1.5 }, camFwd = { 1, 0, 0 }, F = 960 }
+        local list = DR.draw(bo.restInfo, vw, rr)
         if #list == 0 then return end
         local M = rr.block.M
         for _, e in ipairs(list) do for _ in next, NOJIT do end if e.wheel == nil and e.tip == nil and e.slot ~= 0x2D then M = e.matrix; break end end
-        model.restList, model.restMd = list, M
+        bo.restList, bo.restMd = list, M
     end
-    model.body:think(model.restList, model.restMd, nil, 7)
+    bo.body:think(bo.restList, bo.restMd, nil, 7)
+    if not bo.counted and bo.body.current and bo.body.painted and not bo.body.copy then
+        bo.counted = true
+        local m, r = bo.body:resources()
+        say(bo.name .. " body: " .. m .. " materials, " .. r .. " render targets")
+    end
 end
 
 hook.add("think", "npol_cl", function() for _ in next, NOJIT do end
-    if not state.origin or not state.wantCar then return end
-    if state.wantGen ~= state.gen then unloadModel(); state.gen = state.wantGen end
-    if not model then
-        local ok, err = pcall(loadModel)
-        if not ok then if not state.loadSaid then state.loadSaid = true; say("load failed: " .. errText(err)) end end
-        return
+    if not state.origin then return end
+    if state.wantGen ~= state.gen then
+        unloadAll(); state.gen = state.wantGen
+        ready(state.carOnly or AI.N.CARS[U.clamp(floor(CONFIG.HEAT or 1), 1, 5)][1][1])
+        prefetch("snd/siren_mb.abk.dat", 2)
     end
     dl:pump()
+    loadStep()
+    if next(phys) == nil then return end
     state.level = loadLevel()
     local dt = timer.frametime()
     PD.beginFrame()
     if cpuLoad() < LOAD_STOP or OWNER then
-        local ok, err = pcall(buildTick)
-        if not ok then failed("body", err) end
-    end
-    if not state.counted and model.body.current and model.body.painted and not model.body.copy then
-        state.counted = true
-        local m, r = model.body:resources()
-        say("police body: " .. m .. " materials, " .. r .. " render targets")
+        for _, bo in pairs(bodies) do for _ in next, NOJIT do end                          -- (one body a frame: building is the heavy part)
+            if (bo.after or 0) < 120 then
+                local ok, err = pcall(buildTick, bo)
+                if not ok then failed("body", err) end
+                if bo.counted then bo.after = (bo.after or 0) + 1 end
+                break
+            end
+        end
     end
     if OWNER then
         local ok, err = pcall(ownerFrame, dt)
@@ -1051,6 +1159,7 @@ hook.add("think", "npol_cl", function() for _ in next, NOJIT do end
             state.dir = nil
         end
     else watcherFrame(dt) end
+    freeModels()
     pcall(sirenFrame)
     local lampOk, lampErr = pcall(lampFrame)
     if not lampOk then failed("lightbar", lampErr) end
@@ -1063,14 +1172,21 @@ hook.add("think", "npol_cl", function() for _ in next, NOJIT do end
     report.onRoute = 0
     report.holograms = holoBudget
     report.level = state.level
-    report.sirenStarts = model.siren.starts or 0
-    report.loaded = model ~= nil
-    report.built = model ~= nil and model.body.current ~= nil
+    report.sirenStarts = siren.starts or 0
+    report.loaded = true
+    report.built = true
+    local names = {}
+    for bn, bo in pairs(bodies) do for _ in next, NOJIT do end names[#names + 1] = bn; if not bo.body.current then report.built = false end end
+    table.sort(names)
+    report.bodies = table.concat(names, "+")
     for slot, cop in pairs(state.cops) do for _ in next, NOJIT do end
         local c = cop.car
         local p = c and toW(c.body.pos) or { 0, 0, 0 }
+        local lamps = 0
+        for _, l in ipairs(cop.inst.lamp or {}) do for _ in next, NOJIT do end if l.on then lamps = lamps + 1 end end
         local r = { slot = slot, x = floor(p[1] * 10) / 10, y = floor(p[2] * 10) / 10, z = floor(p[3] * 10) / 10,
             speed = c and floor(sqrt(v3dot(c.body.vel, c.body.vel)) * 10) / 10 or 0, flags = cop.flags,
+            model = cop.model, dmg = floor((cop.dmg or 0) * 100), lampsOn = lamps, lampHolos = #(cop.inst.lamp or {}),
             holos = cop.inst and cop.inst:count() or 0, far = cop.far and 1 or 0 }
         if cop.ai then r.mode = cop.ai.mode; r.thr = cop.ai.throttle; r.steer = cop.ai.steer; r.brake = cop.ai.brake end
         if cop.ai and cop.ai.onRoute and timer.curtime() - cop.ai.onRoute < 0.5 then report.onRoute = report.onRoute + 1 end
@@ -1082,14 +1198,14 @@ hook.add("think", "npol_cl", function() for _ in next, NOJIT do end
 end)
 
 hook.add("renderoffscreen", "npol_cl", function() for _ in next, NOJIT do end
-    if model and model.body then
-        local ok, err = pcall(model.body.offscreen, model.body)
+    for _, bo in pairs(bodies) do for _ in next, NOJIT do end
+        local ok, err = pcall(bo.body.offscreen, bo.body)
         if not ok then failed("paint", err) end
     end
 end)
 
 hook.add("removed", "npol_cl", function() for _ in next, NOJIT do end
-    pcall(unloadModel)
+    pcall(unloadAll)
     pcall(dl.clear, dl)
     pcall(U.gcNudge, U.slice(0.005))
 end)

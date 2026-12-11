@@ -26,7 +26,7 @@ end
 
 local function tellSetup(to) for _ in next, NOJIT do end
     net.start("npol_setup")
-    net.writeString(CONFIG.CAR)
+    net.writeString(CONFIG.CAR or "")
     net.writeUInt(carGen, 16)
     net.writeVector(origin)
     net.writeUInt(chip():entIndex(), 16)
@@ -41,7 +41,7 @@ net.receive("npol_hello", function(_, ply) for _ in next, NOJIT do end
     if lastState then net.start("npol_state"); net.writeUInt(#lastState, 16); net.writeData(lastState, #lastState); net.send(ply) end
 end)
 
--- the owner's snapshots (nfsc_police_cl.lua writeSnaps: u8 count, f32 time, then 40 bytes a car, position at +4)
+-- the owner's snapshots (nfsc_police_cl.lua writeSnaps: u8 count, f32 time, then 42 bytes a car, position at +4)
 local FULL_RANGE, farAt = 600, {}
 net.receive("npol_snap", function(_, from) for _ in next, NOJIT do end
     if from ~= owner() then return end
@@ -52,7 +52,7 @@ net.receive("npol_snap", function(_, from) for _ in next, NOJIT do end
     local cnt = string.byte(raw, 1) or 0
     copPos = {}
     for i = 0, cnt - 1 do for _ in next, NOJIT do end
-        local o = 5 + i * 40                               -- (0-based: the car's record; its position at +4)
+        local o = 5 + i * 42                               -- (0-based: the car's record; its position at +4)
         if #raw >= o + 16 then
             -- physics frame (x right, y up, z forward) -> W (x forward, y left, z up) -> world
             local px, py, pz = U.rf32(raw, o + 4), U.rf32(raw, o + 8), U.rf32(raw, o + 12)

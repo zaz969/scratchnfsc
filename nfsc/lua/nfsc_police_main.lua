@@ -19,7 +19,7 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 -- New: the pursuit AI (nfsc_police_ai), navmesh routes (nfsc_police_nav, server), the shared-body instances and sirens (nfsc_police_draw), the client / server.
 
 local DEFAULTS = {
-    CAR = "copmidsize",
+    -- CAR = "copmidsize",                                -- one model only; unset: by the heat, as Carbon (nfsc_police_ai.lua N.CARS)
     BASE = "https://raw.githubusercontent.com/zaz969/scratchnfsc/main/nfsc/data/",
     UNITS = 41.99,                                         -- Source units per metre (as the NFSC chip)
     GROUND = "trace",
@@ -30,6 +30,8 @@ local DEFAULTS = {
     CHASE_OWNER = true,                                    -- the chip owner can be chased too
     SPEED_LIMIT = 22,                                      -- m/s (~80 km/h): a driver seen above this starts a pursuit
     SIGHT = 90,                                            -- m: how far a police car notices a speeder
+    RHINO = true,                                          -- heat 3+: the head-on SUV comes now and then
+    COP_HEALTH = 1,                                        -- how much damage the police cars stand (2: twice as much)
     HEAT = 1,                                              -- the first pursuit's heat level (1..5)
     MAX_HEAT = 5,                                          -- the heat stops rising here (the game's 1..5 tables are ported)
     NAVMESH = true,                                        -- routes over the map's navmesh when it has one (false: straight + wall avoidance)

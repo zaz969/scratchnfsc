@@ -19,6 +19,12 @@ local BOUNDS = Vector(400, 400, 200)
 
 local D = {}
 
+-- the police cars the chip can show; a snapshot names a car's model by its place here (the same on every client)
+D.MODELS = { "copmidsize", "copghost", "copgto", "copgtoghost", "copsporthench", "copsport", "copsportghost", "copsuv",
+    "copsuvl", "copsuvpatrol", "copmidsizeint" }
+-- models that share another's body (copsuvpatrol is the COPSUV model with its own handling)
+D.BODY = { copsuvpatrol = "copsuv" }
+
 -- ------------------------------------------------------------------ instances
 local Inst = {}
 Inst.__index = Inst
@@ -132,34 +138,30 @@ function Inst:think(list, Md, lights) for _ in next, NOJIT do end
 end
 
 -- ------------------------------------------------------------------ the lightbar
--- The lightbar flashes as small unlit coloured boxes at the car's flash markers (a stock material: no user material).
--- spots: D.lampSpots; colours as the game's flare records (blue on the left, white on the right).
-local LEFT = { ["41489594"] = true, ["1e4150b4"] = true }
-local RIGHT = { ["6a52a241"] = true, ["e662c161"] = true }
-local LAMP_COL = { Color(30, 60, 255), Color(255, 255, 255) }
-local LAMP_SIZE = Vector(0.42, 0.57, 0.32)                 -- x the 11.86 unit cube: 12 x 16 x 9 cm
+-- The lightbar flashes as unlit coloured boxes with a translucent glow round them (a stock material: no user material,
+-- and holograms, so every player sees them, HUD or not). They sit ON the bar: the game draws flare sprites at the
+-- cars' flash markers, which are inside the bar's mesh. Per body: x and the top of the bar (the unmarked cars: the
+-- roof over their dash lamps), metres, measured from the exported geometry round the roof's flash markers.
+D.LAMPS = {
+    copmidsize = { 0.03, 1.43 }, copmidsizeint = { 0.03, 1.43 }, copghost = { 0.61, 1.28 }, copgto = { -0.24, 1.37 },
+    copgtoghost = { 0.32, 1.27 }, copsporthench = { -0.51, 1.24 }, copsport = { -0.55, 1.1 }, copsportghost = { -0.55, 1.1 },
+    copsuv = { -0.13, 1.72 }, copsuvl = { -0.12, 1.52 },
+}
+local LAMP_COL = { Color(30, 60, 255), Color(255, 40, 40) }       -- left blue, right red (readable from far away)
+local LAMP_DIM = { 0.3, 0.45, 0.12 }                              -- m: length, width, height of a side's lamp
+local LAMP_Y, LAMP_UP, HALO, HALO_A = 0.3, 0.07, 1.9, 90
 local P1, P2 = 0.2618, 0.7854                              -- s: the flicker and the side's turn (0x7CBC40)
 local sin, pi = math.sin, math.pi
 
--- up to two roof lamps a side from a car's draw info: { side, pos (units, the car's frame) }
-function D.lampSpots(info, units) for _ in next, NOJIT do end
-    local sides = { {}, {} }
-    for slot = 0x59, 0, -1 do for _ in next, NOJIT do end
-        local row = info.model[slot]
-        local mo = row and row[info.lodMin]
-        local m = mo and info.body.models[mo.hash]
-        for _, mk in ipairs(m and m.markers or {}) do for _ in next, NOJIT do end
-            local side = LEFT[mk.hash] and 1 or RIGHT[mk.hash] and 2
-            if side then sides[side][#sides[side] + 1] = mk.matrix end
-        end
-    end
+-- a body's two lamps: { side, pos (units, the car's frame), size (hologram scale) }
+function D.lampSpots(body, units) for _ in next, NOJIT do end
+    local L = D.LAMPS[body] or D.LAMPS.copmidsize
+    local k = units / 11.86                                   -- (the hologram cube's side)
+    local size = Vector(LAMP_DIM[1] * k, LAMP_DIM[2] * k, LAMP_DIM[3] * k)
     local out = {}
     for side = 1, 2 do for _ in next, NOJIT do end
-        table.sort(sides[side], function(a, b) for _ in next, NOJIT do end return a[15] > b[15] end)
-        for i = 1, math.min(2, #sides[side]) do for _ in next, NOJIT do end
-            local M = sides[side][i]
-            out[#out + 1] = { side = side, pos = Vector(M[13] * units, M[14] * units, (M[15] + 0.02) * units) }
-        end
+        out[side] = { side = side, size = size,
+            pos = Vector(L[1] * units, (side == 1 and LAMP_Y or -LAMP_Y) * units, (L[2] + LAMP_UP) * units) }
     end
     return out
 end
@@ -172,23 +174,33 @@ function D.flash(t) for _ in next, NOJIT do end
     return sin(w) > 0.2, sin(w + pi) > 0.2
 end
 
-function Inst:flash(spots, left, right) for _ in next, NOJIT do end
+local function lampHolo(p, s, scale, col, translucent, say) for _ in next, NOJIT do end
+    if not holograms.canSpawn() then return nil end
+    local h = holograms.create(localToWorld(s.pos, Angle(), p:getPos(), p:getAngles()), p:getAngles(), HOLO_MODEL)
+    h:setScale(s.size * scale)
+    local ok, err = pcall(h.setMaterial, h, "models/debug/debugwhite")
+    if not ok then say("lightbar", err) end                  -- (kept: the coloured block still shows)
+    pcall(h.suppressEngineLighting, h, true)
+    h:setColor(col)
+    if translucent then h:setRenderGroup(RENDERGROUP.TRANSLUCENT) end
+    h:setNoDraw(true)
+    h:setParent(p)
+    return h
+end
+
+-- say(what, error)
+function Inst:flash(spots, left, right, say) for _ in next, NOJIT do end
     if not self.shown then return end
     local p = self.pivot
     if not self.lamp then
         if not (left or right) then return end
         local L = {}
         for _, s in ipairs(spots) do for _ in next, NOJIT do end
-            if not holograms.canSpawn() then break end
-            local pos = localToWorld(s.pos, Angle(), p:getPos(), p:getAngles())
-            local h = holograms.create(pos, p:getAngles(), HOLO_MODEL)
-            h:setScale(LAMP_SIZE)
-            pcall(h.setMaterial, h, "models/debug/debugwhite")
-            pcall(h.suppressEngineLighting, h, true)
-            h:setColor(LAMP_COL[s.side])
-            h:setNoDraw(true)
-            h:setParent(p)
-            L[#L + 1] = { h = h, side = s.side, on = false }
+            local c = LAMP_COL[s.side]
+            local core = lampHolo(p, s, 1, c, false, say)
+            if core then L[#L + 1] = { h = core, side = s.side, on = false } end
+            local halo = lampHolo(p, s, HALO, Color(c.r, c.g, c.b, HALO_A), true, say)
+            if halo then L[#L + 1] = { h = halo, side = s.side, on = false } end
         end
         self.lamp = L
     end

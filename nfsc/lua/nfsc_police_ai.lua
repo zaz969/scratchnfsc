@@ -19,7 +19,8 @@ NOJIT = NOJIT or {}   -- (sf_build.py: the empty table the JIT markers loop over
 --    action, simplified);
 --  * a speeding or crashing suspect seen by a patrol car starts the pursuit;
 --  * patrols wander round the chip;
---  * there are no roadblocks, spikes, helicopters or support strategies;
+--  * there are no roadblocks, spikes or helicopters; of the support strategies only HeavySupport's head-on SUV
+--    (the Rhino, driven by Dir:rhino);
 --  * when the suspect is slow the catch-up band's cap gets a floor (see FLOOR below).
 --
 -- Frames: W metres (x forward, y left, z up) round the chip. A car's steer input: + = right.
@@ -94,13 +95,39 @@ local N = {
                                       -- doesn't know: props, fences): no routes for LOST_PAUSE s
     NAV_FAILS = 3,                    -- failed patrol routes in a row: the car patrols without routes for NAV_OFF s
     NAV_OFF = 20,
+    -- pursuitlevels heat_01..05 `cops` {car, count, chance %}: which cars a pursuit of that heat brings
+    CARS = {
+        { { "copmidsize", 5, 100 } },
+        { { "copghost", 5, 80 }, { "copsuvl", 2, 60 } },
+        { { "copgto", 8, 80 }, { "copsuvl", 2, 60 } },
+        { { "copgtoghost", 7, 80 }, { "copsuvpatrol", 3, 60 } },
+        { { "copsporthench", 10, 80 }, { "copsuvpatrol", 3, 50 } },
+    },
+    -- how hard they go, per heat (CHIP DESIGN, but ram = the heat's pursuitlevels c146fc03 and collapse =
+    -- CollapseSpeed km/h): in the ramming formations the band's top speed (tm), acceleration (am) and MaxSpeed (cap)
+    -- factors, the chance a car rams rather than holds its slot, how far through the PIT pushes (x the slot's side)
+    -- and for how long, and from heat 4 the close cars aim at the car itself
+    AGGR = {
+        { tm = 1.0, am = 1.0, cap = 1.0, ram = 0.5, collapse = 58, push = 2.5, pit = 1.5 },
+        { tm = 1.1, am = 1.25, cap = 1.05, ram = 0.6, collapse = 68, push = 2.7, pit = 1.7 },
+        { tm = 1.2, am = 1.5, cap = 1.1, ram = 0.8, collapse = 78, push = 2.9, pit = 1.9 },
+        { tm = 1.25, am = 1.65, cap = 1.2, ram = 0.9, collapse = 88, push = 3.2, pit = 2.0, body = true },
+        { tm = 1.3, am = 1.8, cap = 1.3, ram = 1.0, collapse = 96, push = 3.5, pit = 2.2, body = true },
+    },
+    BODY_AIM = 25,                    -- m
+    -- the Rhino: the heat's HeavySupport record of type 3 (support03..05) {chance %, seconds between tries}
+    HEAVY = { [3] = { 20, 20 }, [4] = { 35, 30 }, [5] = { 35, 30 } },
+    RHINO_CAR = "copsuv",
+    RHINO_DIST = { 320, 260, 200, 150, 110, 80 },   -- m ahead of the suspect, the first with ground (maps are small)
+    RHINO_RUN = 30,                   -- s: gives up
+    RHINO_LEAVE = 8, RHINO_GONE = 25, -- s after its run: goes once unseen / goes anyway
 }
 AI.N = N
 
 -- ------------------------------------------------------------------ one car
 function AI.newCar(slot) for _ in next, NOJIT do end
     return { slot = slot, mode = "patrol", throttle = 0, brake = 0, steer = 0, handbrake = 0, siren = false,
-        stuck = 0, reverse = 0, band = 0, seen = 99, wp = nil }
+        stuck = 0, reverse = 0, band = 0, seen = 99, wp = nil, av = N.AIVEH.default }
 end
 
 -- drive the car (its view: p, f, l, v, speed, gear) toward W point aim at desired speed vd (m/s)
@@ -125,7 +152,7 @@ local function drive(cop, aim, vd, dt, maxSteer) for _ in next, NOJIT do end
     if dist > 1e-6 then
         local cr = (fx * dy - fy * dx) / dist               -- + = the target is to the left
         local dt_ = (fx * dx + fy * dy) / dist
-        s = asin(clamp(cr, -1, 1)) / maxSteer
+        s = asin(clamp(cr, -1, 1)) / (a.maxSteer or maxSteer)
         if dt_ < -0.2 then s = cr >= 0 and 1 or -1; behind = true end
     end
     if cop.gear == 0 then s = -s end
@@ -258,9 +285,8 @@ AI.Director = Dir
 
 -- display modes: 0 none, 1 pursuit, 2 cooldown, 3 busted, 4 evaded
 function Dir.new(CONFIG, o) for _ in next, NOJIT do end
-    local av = N.AIVEH[CONFIG.CAR] or N.AIVEH.default
     local self = setmetatable({ C = CONFIG, maxSteer = (o.maxSteer or 1) * N.MAX_STEER_DEG * math.pi / 180,
-        av = av, heat = clamp(CONFIG.HEAT or 1, 1, 5), heatF = clamp(CONFIG.HEAT or 1, 1, 5), mode = 0, suspect = nil,
+        formSeq = 0, heat = clamp(CONFIG.HEAT or 1, 1, 5), heatF = clamp(CONFIG.HEAT or 1, 1, 5), mode = 0, suspect = nil,
         bust = 0, T = 0, t = 0, pursuitT = 0, spawnAt = 0, endAt = nil, patrolAt = 0, stopped = false, forced = nil,
         form = 7, formAt = 0, formDefault = true, lastSeen = nil, cops = {} }, Dir)
     return self
@@ -268,7 +294,7 @@ end
 
 function Dir:status() for _ in next, NOJIT do end
     local n = 0
-    for _, c in pairs(self.cops) do for _ in next, NOJIT do end if c.p then n = n + 1 end end
+    for _, c in pairs(self.cops) do for _ in next, NOJIT do end if c.p and not c.wrecked then n = n + 1 end end
     local ev = 0
     if self.mode == 2 then ev = self.T / N.EVADE_TIMEOUT[self.heat] elseif self.mode == 1 then ev = self.T / N.IN_SIGHT * 0.15 end
     return { heat = self.heat, mode = self.mode, bust = self.bust / N.BUST_FULL, evade = clamp(ev, 0, 1), cops = n,
@@ -313,19 +339,34 @@ end
 -- a new car d m from p along (dx, dy); with a navmesh it goes on the nearest usable area (asked of the server: the
 -- car comes a moment later, andThen(cop) then), else where spawnPoint found ground. Returns the car, or nil, true
 -- while the navmesh spot is on its way.
-function Dir:spawnCar(env, p, dx, dy, d, andThen) for _ in next, NOJIT do end
+function Dir:spawnCar(env, p, dx, dy, d, andThen, name, rhino) for _ in next, NOJIT do end
+    name = name or self:patrolCar()
+    if not env.ready(name) then return nil, true end        -- (its model is still loading)
     local q, yaw = self:spawnPoint(env, p, dx, dy, d)
     if not q then return nil end
     if env.nav and env.askSpot then
         if self.spotWait and self.t - self.spotWait < 2 then return nil, true end
         self.spotWait = self.t
         local me = self
-        env.askSpot(q, yaw, function(cop) for _ in next, NOJIT do end me.spotWait = nil; if cop and andThen then andThen(cop) end end)
+        env.askSpot(q, yaw, function(cop) for _ in next, NOJIT do end me.spotWait = nil; if cop and andThen then andThen(cop) end end, name, rhino)
         return nil, true
     end
-    local cop = env.spawn(q, yaw)
+    local cop = env.spawn(q, yaw, name, rhino)
     if cop and andThen then andThen(cop) end
     return cop
+end
+
+-- the cars of a heat (CONFIG.CAR: that model only)
+function Dir:patrolCar() for _ in next, NOJIT do end return self.C.CAR or N.CARS[self.heat][1][1] end
+function Dir:pickCar(cops) for _ in next, NOJIT do end
+    if self.C.CAR then return self.C.CAR end
+    local have = {}
+    for _, c in pairs(cops) do for _ in next, NOJIT do end if c.model and not c.rhino then have[c.model] = (have[c.model] or 0) + 1 end end
+    local L, sum = {}, 0
+    for _, r in ipairs(N.CARS[self.heat]) do for _ in next, NOJIT do end if (have[r[1]] or 0) < r[2] then L[#L + 1] = r; sum = sum + r[3] end end
+    local x = math.random() * sum
+    for _, r in ipairs(L) do for _ in next, NOJIT do end x = x - r[3]; if x <= 0 then return r[1] end end
+    return self:patrolCar()
 end
 
 local function findSuspect(suspects, key) for _ in next, NOJIT do end for _, s in ipairs(suspects) do for _ in next, NOJIT do end if s.key == key then return s end end end
@@ -360,7 +401,7 @@ function Dir:update(dt, now, cops, suspects, env) for _ in next, NOJIT do end
     self.t = self.t + dt
     self.cops = cops
     if self.stopped then
-        for _, cop in pairs(cops) do for _ in next, NOJIT do end local a = cop.ai; if a then a.throttle, a.brake, a.steer, a.handbrake = 0, 1, 0, 0 end end
+        for _, cop in pairs(cops) do for _ in next, NOJIT do end local a = cop.ai; if a and not cop.wrecked then a.throttle, a.brake, a.steer, a.handbrake = 0, 1, 0, 0 end end
         return
     end
     local s = self.suspect and findSuspect(suspects, self.suspect.key) or nil
@@ -377,7 +418,7 @@ function Dir:update(dt, now, cops, suspects, env) for _ in next, NOJIT do end
         -- busted / evaded: stop short (AIGoalStopShort), lightbars off
         for _, cop in pairs(cops) do for _ in next, NOJIT do end
             local a = cop.ai
-            if a and cop.p then a.siren = false; a.mode = "stop"; drive(cop, cop.p, 0, dt, self.maxSteer) end
+            if a and cop.p and not cop.wrecked then a.siren = false; a.mode = "stop"; drive(cop, cop.p, 0, dt, self.maxSteer) end
         end
     end
     if self.mode == 0 then self:patrolAll(dt, cops, env) end
@@ -387,7 +428,7 @@ end
 -- patrol: CONFIG.PATROL cars wander round the chip, no lights
 function Dir:patrolAll(dt, cops, env) for _ in next, NOJIT do end
     local count = 0
-    for _, cop in pairs(cops) do for _ in next, NOJIT do end if cop.p then count = count + 1 end end
+    for _, cop in pairs(cops) do for _ in next, NOJIT do end if cop.p and not cop.wrecked then count = count + 1 end end
     if count < (self.C.PATROL or 1) and self.t >= self.patrolAt then
         self.patrolAt = self.t + 3
         local ang = math.random() * math.pi * 2
@@ -397,7 +438,7 @@ function Dir:patrolAll(dt, cops, env) for _ in next, NOJIT do end
     local R = self.C.PATROL_RADIUS or 120
     for _, cop in pairs(cops) do for _ in next, NOJIT do end
         local a = cop.ai
-        if a and cop.p then
+        if a and cop.p and not cop.wrecked then
             a.mode, a.siren = "patrol", false
             local r = a.route
             if a.wp and a.wpNav and r and r.failed and r.at >= (a.wpAt or 0) and d2(r.goal, a.wp) < 4 then
@@ -453,6 +494,7 @@ function Dir:start(s, env) for _ in next, NOJIT do end
     self.heatF = clamp(self.heatCmd or self.C.HEAT or 1, 1, 5)
     self.heat = floor(self.heatF)
     self.lastSeen = { s.p[1], s.p[2], s.p[3] }
+    self.heavyAt, self.rhinoWant = nil, false
     for _, cop in pairs(self.cops) do for _ in next, NOJIT do end if cop.ai then cop.ai.seen = 99; cop.ai.band = cop.speed or 0 end end
     env.say("pursuit: " .. (s.name or "?") .. " (heat " .. self.heat .. ")")
 end
@@ -471,7 +513,9 @@ function Dir:goHome(cops, env) for _ in next, NOJIT do end
     self.mode, self.suspect, self.bust, self.T = 0, nil, 0, 0
     local keep = self.C.PATROL or 1
     local list = {}
-    for _, cop in pairs(cops) do for _ in next, NOJIT do end list[#list + 1] = cop end
+    for _, cop in pairs(cops) do for _ in next, NOJIT do end
+        if cop.rhino then env.despawn(cop) elseif not cop.wrecked then list[#list + 1] = cop end
+    end
     table.sort(list, function(x, y) for _ in next, NOJIT do end return x.slot < y.slot end)
     for i, cop in ipairs(list) do for _ in next, NOJIT do end
         if i > keep then env.despawn(cop) elseif cop.ai then cop.ai.wp = nil; cop.ai.siren = false end
@@ -480,6 +524,7 @@ end
 
 -- the next formation (0x449820): the default spread for its hold time, then a weighted pick of the heat's
 function Dir:nextFormation() for _ in next, NOJIT do end
+    self.formSeq = self.formSeq + 1                          -- (each car decides anew whether to ram)
     if self.formDefault then
         local L, sum = N.FORMATIONS[self.heat], 0
         for _, r in ipairs(L) do for _ in next, NOJIT do end sum = sum + r[3] end
@@ -512,7 +557,7 @@ function Dir:pursue(dt, cops, s, env) for _ in next, NOJIT do end
     local T = 99
     for _, cop in pairs(cops) do for _ in next, NOJIT do end
         local a = cop.ai
-        if a and cop.p then
+        if a and cop.p and not cop.wrecked then
             a.seen = (a.seen or 99) + dt
             if scan and sees(cop, s.p, env) then a.seen = 0 end
             T = min(T, a.seen)
@@ -523,7 +568,7 @@ function Dir:pursue(dt, cops, s, env) for _ in next, NOJIT do end
     -- bust meter: the nearest car (|dz| < 1.5) within the radius and the suspect slow: up, else down
     local near = math.huge
     for _, cop in pairs(cops) do for _ in next, NOJIT do end
-        if cop.p and abs(cop.p[3] - s.p[3]) < 1.5 then near = min(near, d2(cop.p, s.p)) end
+        if cop.p and not cop.wrecked and abs(cop.p[3] - s.p[3]) < 1.5 then near = min(near, d2(cop.p, s.p)) end
     end
     if s.speed >= N.BUST_SPEED or near >= N.BUST_RADIUS * N.BUST_RADIUS then self.bust = max(0, self.bust - N.BUST_DOWN * dt)
     else self.bust = self.bust + N.BUST_UP * dt end
@@ -537,16 +582,21 @@ function Dir:pursue(dt, cops, s, env) for _ in next, NOJIT do end
     end
     -- backup: up to the heat's cars, one every TimeBetweenCopSpawn s, behind the suspect
     local count = 0
-    for _, cop in pairs(cops) do for _ in next, NOJIT do end if cop.p then count = count + 1 end end
+    for _, cop in pairs(cops) do for _ in next, NOJIT do end if cop.p and not cop.wrecked and not cop.rhino then count = count + 1 end end
     local want = min(N.PATROL_CARS[self.heat], self.C.MAX_COPS or 4)
     if self.mode == 1 and count < want and self.t >= self.spawnAt and (env.level or 0) < 3 then   -- (no backups under load)
-        self.spawnAt = self.t + N.SPAWN_EVERY[self.heat]
+        self.nextCar = self.nextCar or self:pickCar(cops)
+        local name = env.ready(self.nextCar) and self.nextCar
         local sp = sqrt(s.v[1] * s.v[1] + s.v[2] * s.v[2])
         local bx, by = -s.f[1], -s.f[2]
         if sp > 2 then bx, by = -s.v[1] / sp, -s.v[2] / sp end
         local sp_ = s.speed
-        self:spawnCar(env, s.p, bx, by, N.BACKUP_DIST, function(cop) for _ in next, NOJIT do end cop.ai.band = sp_ end)
+        if name then                                        -- (else: its model is loading, this car next frame)
+            self.spawnAt, self.nextCar = self.t + N.SPAWN_EVERY[self.heat], nil
+            self:spawnCar(env, s.p, bx, by, N.BACKUP_DIST, function(cop) for _ in next, NOJIT do end cop.ai.band = sp_ end, name)
+        end
     end
+    self:heavy(cops, s, env)
     if self.t >= self.formAt then self:nextFormation() end
     self:formation(dt, cops, s, env)
 end
@@ -559,10 +609,15 @@ function Dir:formation(dt, cops, s, env) for _ in next, NOJIT do end
     local rx, ry = hy, -hx                                  -- the suspect's right
     local cool = self.mode == 2
     local list = {}
-    for _, cop in pairs(cops) do for _ in next, NOJIT do end if cop.p and cop.ai then cop.dS = sqrt(d2(cop.p, s.p)); list[#list + 1] = cop end end
+    for _, cop in pairs(cops) do for _ in next, NOJIT do end
+        if cop.p and cop.ai and not cop.wrecked then
+            if cop.rhino then self:rhino(dt, cop, s, env)
+            else cop.dS = sqrt(d2(cop.p, s.p)); list[#list + 1] = cop end
+        end
+    end
     table.sort(list, function(x, y) for _ in next, NOJIT do end return x.dS < y.dS end)
     local slots, taken = N.SLOTS[self.form] or N.SLOTS[7], {}
-    local av = self.av
+    local ag = N.AGGR[self.heat]
     local ms = self.maxSteer
     for _, cop in ipairs(list) do for _ in next, NOJIT do end
         local a = cop.ai
@@ -591,15 +646,19 @@ function Dir:formation(dt, cops, s, env) for _ in next, NOJIT do end
             end
             local o, ram
             if bi then taken[bi] = true; o = slots[bi]; ram = N.RAMS[self.form] else o = N.SLOTS[4][1 + cop.slot % 6]; ram = false end
+            if a.rollSeq ~= self.formSeq then a.rollSeq, a.roll = self.formSeq, math.random() end
+            ram = ram and a.roll < ag.ram
             local g = { s.p[1] + rx * o[1] + hx * o[2], s.p[2] + ry * o[1] + hy * o[2], s.p[3] }
             -- PIT: level with the rear quarter, then through to the push point on the other side
-            if self.form == 1 and bi then
+            if self.form == 1 and bi and ram then
                 if sqrt(d2(cop.p, g)) < 2.5 then
                     a.pit = self.t
                 end
-                if a.pit and self.t - a.pit < 1.5 then
-                    g = { s.p[1] - rx * o[1] * 2.5 + hx * o[2], s.p[2] - ry * o[1] * 2.5 + hy * o[2], s.p[3] }
+                if a.pit and self.t - a.pit < ag.pit then
+                    g = { s.p[1] - rx * o[1] * ag.push + hx * o[2], s.p[2] - ry * o[1] * ag.push + hy * o[2], s.p[3] }
                 end
+            elseif ram and ag.body and cop.dS < N.BODY_AIM then
+                g = { s.p[1], s.p[2], s.p[3] }
             end
             -- lead (0x4161F0): the time to the goal along the suspect's velocity x 0.7; then the aim 1 s ahead
             local vT2 = s.v[1] * s.v[1] + s.v[2] * s.v[2]
@@ -609,9 +668,10 @@ function Dir:formation(dt, cops, s, env) for _ in next, NOJIT do end
             end
             local aim = { g[1] + s.v[1], g[2] + s.v[2], g[3] }
             -- speed: the catch-up band (AIActionRam) toward the suspect's speed; aggressive in a ram formation
-            local tm, am, cap = av[2], av[1], 1
-            if ram then tm, am, cap = tm * 1.2, am * 1.5, 1.1 end
-            local M = min(av[3] / 3.6 * cap, max(sp * tm, N.FLOOR))
+            local av = a.av
+            local tm, am, cap, floor_ = av[2], av[1], 1, N.FLOOR
+            if ram then tm, am, cap, floor_ = tm * ag.tm, am * ag.am, ag.cap, N.FLOOR + (ag.collapse - 58) / 3.6 end
+            local M = min(av[3] / 3.6 * cap, max(sp * tm, floor_))
             local v = band(a, sp, M, N.ACCEL * am, dt)
             local dAim = sqrt(d2(cop.p, aim))
             a.mode = (ram and (self.form == 1 and "pit" or "ram") or "hold") .. (bi and "" or "+")
@@ -626,13 +686,79 @@ function Dir:formation(dt, cops, s, env) for _ in next, NOJIT do end
     end
 end
 
+-- ------------------------------------------------------------------ the Rhino (HeavySupport type 3: the head-on SUV)
+local function rhinoOf(cops) for _ in next, NOJIT do end for _, c in pairs(cops) do for _ in next, NOJIT do end if c.rhino then return c end end end
+
+function Dir:heavy(cops, s, env) for _ in next, NOJIT do end
+    local H = N.HEAVY[self.heat]
+    if self.C.RHINO ~= false and H and self.mode == 1 then
+        self.heavyAt = self.heavyAt or self.t + H[2]
+        if self.t >= self.heavyAt then
+            self.heavyAt = self.t + H[2]
+            if math.random() * 100 < H[1] then self.rhinoWant = true end
+        end
+    end
+    if not self.rhinoWant or rhinoOf(cops) or not env.ready(N.RHINO_CAR) then return end
+    local sp = sqrt(s.v[1] * s.v[1] + s.v[2] * s.v[2])
+    local hx, hy = s.f[1], s.f[2]
+    if sp > 2 then hx, hy = s.v[1] / sp, s.v[2] / sp end
+    for _, d in ipairs(N.RHINO_DIST) do for _ in next, NOJIT do end                       -- far ahead first
+        if self:spawnPoint(env, s.p, hx, hy, d) then
+            self.rhinoWant = false
+            self:spawnCar(env, s.p, hx, hy, d, function(cop) for _ in next, NOJIT do end env.say("Rhino incoming") end, N.RHINO_CAR, true)
+            return
+        end
+    end
+end
+
+-- head-on at the suspect as fast as the car goes (no catch-up band, no aivehicle cap: copsuv's is for roadblocks);
+-- after a pass it turns round for one more, then drives off and goes
+function Dir:rhino(dt, cop, s, env) for _ in next, NOJIT do end
+    local a = cop.ai
+    a.siren = true
+    a.born = a.born or self.t
+    local dx, dy = s.p[1] - cop.p[1], s.p[2] - cop.p[2]
+    local d = sqrt(dx * dx + dy * dy)
+    local ahead = d > 0.1 and (cop.f[1] * dx + cop.f[2] * dy) / d or 1
+    if not a.leaving then
+        if d < 30 and ahead > 0.5 and not (a.turnAt and self.t < a.turnAt + 1) then a.near = true end   -- (a new run at it)
+        local hit = a.contactKey == s.key and self.t - (a.contactAt or -9) < 0.2
+        if a.near and (hit or (ahead < -0.2 and d > 4)) then
+            a.near, a.passes = false, (a.passes or 0) + 1
+            a.turnAt = self.t + 1.2
+        end
+        if (a.passes or 0) >= 2 or self.t - a.born > N.RHINO_RUN or self.mode ~= 1 then a.leaving = self.t end
+    end
+    if a.leaving then
+        a.mode = "rhino-leave"
+        local out = { cop.p[1] + cop.f[1] * 60, cop.p[2] + cop.f[2] * 60, cop.p[3] }
+        drive(cop, avoid(cop, out, env, self.t), 25, dt, self.maxSteer)
+        local e, gone = env.eye(), self.t - a.leaving
+        if gone > N.RHINO_GONE or (gone > N.RHINO_LEAVE and not env.los(e, eye(cop.p))) then env.despawn(cop) end
+        return
+    end
+    a.mode = "rhino"
+    if a.turnAt and self.t < a.turnAt then drive(cop, s.p, 0, dt, self.maxSteer); return end
+    local t = clamp(d / (cop.speed + s.speed + 1), 0, 3)       -- where the two will meet
+    local aim = { s.p[1] + s.v[1] * t, s.p[2] + s.v[2] * t, s.p[3] }
+    local vd = 99
+    if d > 60 then
+        if env.nav and (a.blocked or not env.los(eye(cop.p), eye(s.p))) then
+            local ra, vcap = routeAim(cop, s.p, env, self.t, N.NAV_REGOAL)
+            if ra then aim, vd = ra, vcap end
+        end
+        aim = avoid(cop, aim, env, self.t)
+    else a.blocked = false end
+    drive(cop, aim, vd, dt, self.maxSteer)
+end
+
 -- the owner's chat commands
 function Dir:command(cmd, env, suspects) for _ in next, NOJIT do end
     local w = {}
     for x in string.gmatch(cmd, "%S+") do for _ in next, NOJIT do end w[#w + 1] = x end
     local c = string.lower(w[1] or "")
     if c == "" or c == "help" then
-        return "!cops chase <name> | heat <1-5> | spawn | clear | stop | go | status"
+        return "!cops chase <name> | heat <1-5> | spawn | rhino | clear | stop | go | status"
     elseif c == "chase" then
         local q = string.lower(table.concat(w, " ", 2))
         for _, s in ipairs(suspects) do for _ in next, NOJIT do end
@@ -648,6 +774,10 @@ function Dir:command(cmd, env, suspects) for _ in next, NOJIT do end
         if not h then return "heat " .. self.heat end
         self.heatCmd = clamp(floor(h), 1, 5); self.heat, self.heatF = self.heatCmd, self.heatCmd
         return "heat " .. self.heat
+    elseif c == "rhino" then
+        if self.mode ~= 1 then return "no pursuit (!cops chase first)" end
+        self.rhinoWant = true
+        return "Rhino called"
     elseif c == "spawn" then
         local cop, asked = self:spawnCar(env, env.eye(), 1, 0, 20)
         return cop and ("police car " .. cop.slot) or (asked and "police car on its way (navmesh spot)") or "no room for a car (MAX_COPS, or no ground)"
@@ -659,7 +789,9 @@ function Dir:command(cmd, env, suspects) for _ in next, NOJIT do end
     elseif c == "go" then self.stopped = false; return "police go"
     elseif c == "status" then
         local st = self:status()
-        return string.format("mode %d heat %d units %d bust %.2f evade %.2f formation %d %s", st.mode, st.heat, st.cops, st.bust, st.evade, st.form, st.name) .. (env.loadText and (" | " .. env.loadText()) or "")
+        local cars = {}
+        for _, c in pairs(self.cops) do for _ in next, NOJIT do end cars[#cars + 1] = string.format("%s %d%%", c.model or "?", floor((c.dmg or 0) * 100)) end
+        return string.format("mode %d heat %d units %d bust %.2f evade %.2f formation %d %s", st.mode, st.heat, st.cops, st.bust, st.evade, st.form, st.name) .. (env.loadText and (" | " .. env.loadText()) or "") .. " | " .. table.concat(cars, ", ")
     end
     return "unknown: " .. c
 end
