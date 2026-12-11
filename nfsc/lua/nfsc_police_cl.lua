@@ -45,7 +45,7 @@ local BUILD_FAR = 350           -- m: a car farther than this from the eye is no
 local BUILD_NEAR = 320          -- m: and comes back nearer than this (no flicker on the line)
 -- load levels (share of the CPU quota used by all of the player's chips): 1 fewer rays and snapshots, 2 stopped and
 -- far cars hold, 3 no backup cars; above LOAD_STOP the owner's police freeze. The car chip's are 0.6 .. 0.9.
-local LOAD_STOP, LEVELS = 0.8, { 0.45, 0.55, 0.65, 0.75 }
+local LOAD_STOP, LEVELS = 0.92, { 0.6, 0.7, 0.8, 0.86 }
 local GCELL, GAGE = 0.6, 0.05   -- the ground planes' reuse: within one GCELL m square for GAGE s
 local SIRENS = 2                -- sirens heard at once (bass channels: 20 per owner per machine, shared)
 
@@ -91,6 +91,8 @@ local function traceFilter(e) for _ in next, NOJIT do end
     if not e or not e:isValid() then return false end
     if filterIdx[e:entIndex()] then return false end
     if e:isPlayer() or e:isNPC() or e:isVehicle() then return false end
+    local par = e.getParent and e:getParent()
+    if par and par:isValid() and par:isVehicle() then return false end
     return true
 end
 local TraceGround = {}
@@ -306,6 +308,18 @@ local function sweepPoints(car) for _ in next, NOJIT do end
     end
     return out
 end
+-- the part of a contact's closing speed the suspect brought (its velocity toward the car), plus a fifth of the rest:
+-- ramming hurts a police car far less than being rammed
+local function brought(cop, svel, speed) for _ in next, NOJIT do end
+    local b = cop.car.body
+    local p = toW(b.pos)
+    local sv = toW(svel[1])
+    local dx, dy = p[1] - toW(svel[2])[1], p[2] - toW(svel[2])[2]
+    local l = sqrt(dx * dx + dy * dy)
+    local mine = l > 0.1 and U.clamp((sv[1] * dx + sv[2] * dy) / l, 0, speed) or 0
+    return mine + 0.2 * (speed - mine)
+end
+local function shoveOf() for _ in next, NOJIT do end return state.dir and AI.N.AGGR[state.dir.heat].shove or 1 end
 -- the director's clock (the AI compares contact times with it)
 local function dirTime() for _ in next, NOJIT do end return state.dir and state.dir.t or 0 end
 -- a car's damage from a contact at closing speed (the owner)
@@ -347,7 +361,7 @@ local function wallSweep(cop, from) for _ in next, NOJIT do end
     for i = 1, #to do for _ in next, NOJIT do end
         local p0, p1 = from[i], to[i]
         local tr = trace.line(worldOf(toW(p0)), worldOf(toW(p1)), traceFilter, MASK.SOLID)
-        if tr and tr.Hit and not tr.StartSolid then
+        if tr and tr.Hit and not tr.StartSolid and not (tr.HitNormal[3] > 0.7 and b.M[2][2] > 0.7) then
             local N = tr.HitNormal
             local n = fromW({ N[1], N[2], N[3] })
             local hp = fromW(wOf(tr.HitPos))
@@ -516,6 +530,23 @@ local function flushBumps() for _ in next, NOJIT do end
     net.send()
 end
 
+-- a plain vehicle can't be pushed from the client: the server gives it the hit's velocity (when the chip owner may)
+local shovedAt = {}
+local function shove(s, n, speed) for _ in next, NOJIT do end
+    local now = timer.realtime()
+    if speed < 2 or now - (shovedAt[s.key] or -9) < 0.3 or not (s.veh and s.veh > 0) or net.getBytesLeft() < 200 then return end
+    shovedAt[s.key] = now
+    local v = toW(n)                                        -- (n points from the suspect to the police car)
+    local l = sqrt(v[1] * v[1] + v[2] * v[2])
+    if l < 0.1 then return end
+    local dv = min(14, speed * 0.6) * shoveOf() * CONFIG.UNITS
+    net.start("npol_shove")
+    net.writeUInt(s.veh, 16)
+    net.writeFloat(-v[1] / l * dv); net.writeFloat(-v[2] / l * dv)
+    net.send()
+    report.shoves = (report.shoves or 0) + 1
+end
+
 -- one car's contacts after its integration: the world sweep, the other police cars, NFSC cars, plain vehicles
 local function contacts(cop, from) for _ in next, NOJIT do end
     local car = cop.car
@@ -539,24 +570,27 @@ local function contacts(cop, from) for _ in next, NOJIT do end
             local key = q.id
             local s = pendingBumps[key]
             if not s then s = { id = q.id, J = { 0, 0, 0 }, speed = 0 }; pendingBumps[key] = s end
-            for i = 1, 3 do for _ in next, NOJIT do end s.J[i] = s.J[i] + J[i] end
+            local k = shoveOf()
+            for i = 1, 3 do for _ in next, NOJIT do end s.J[i] = s.J[i] + J[i] * k end
             s.off = { p[1] - q.pos[1], p[2] - q.pos[2], p[3] - q.pos[3] }
             s.push = { -n[1] * dd, -n[2] * dd, -n[3] * dd }
             s.speed = max(s.speed, speed)
             bumpOnce[q.id .. ":" .. cop.slot] = timer.realtime()
             if cop.ai then cop.ai.contactKey, cop.ai.contactAt = "nfsc:" .. q.id, dirTime() end
             impact(speed, cop)
-            damage(cop, speed)
+            damage(cop, brought(cop, { q.vel or { 0, 0, 0 }, q.pos }, speed))
         end
     end
     -- plain vehicles of suspects (not NFSC cars): immovable boxes (Starfall can't push another player's vehicle)
     for _, s in ipairs(state.suspects) do for _ in next, NOJIT do end
         if s.kind == "veh" and s.box then
-            local J, _, _, speed = carHit(b, car.dims, s.box)
+            local J, _, n, speed = carHit(b, car.dims, s.box)
             if J then
+                report.suspectHits = (report.suspectHits or 0) + (speed > 3 and 1 or 0)
                 if cop.ai then cop.ai.contactKey, cop.ai.contactAt = s.key, dirTime() end
                 impact(speed, cop)
-                damage(cop, speed)
+                damage(cop, brought(cop, { s.box.vel, s.box.pos }, speed))
+                shove(s, n, speed)
             end
         end
     end
@@ -601,6 +635,13 @@ local function spawnCop(pW, yaw, name, rhino) for _ in next, NOJIT do end
     return cop
 end
 local function despawnCop(cop) for _ in next, NOJIT do end dropCop(cop) end
+-- a car already on the move (v m/s along its nose, wheels rolling with it)
+local function launch(cop, v) for _ in next, NOJIT do end
+    local c = cop.car
+    local f = c.body.M[3]
+    c.body.vel = { f[1] * v, f[2] * v, f[3] * v }
+    for i = 1, 4 do for _ in next, NOJIT do end local W = c.wheels[i]; W.w = v / W.r end
+end
 
 -- what the AI sees of a car: W position, forward, left, velocity, speed
 local function viewOf(cop) for _ in next, NOJIT do end
@@ -655,7 +696,7 @@ local function updateSuspects(dt) for _ in next, NOJIT do end
             prevPos[key] = { p = pw, at = plistAt }
             local sp = sqrt(v[1] * v[1] + v[2] * v[2])
             local f = sp > 0.5 and { v[1] / sp, v[2] / sp, 0 } or { 1, 0, 0 }
-            local s = { key = key, kind = t.inVeh and "veh" or "foot", p = pw, v = v, f = f, ent = ent,
+            local s = { key = key, kind = t.inVeh and "veh" or "foot", p = pw, v = v, f = f, ent = ent, veh = t.veh,
                 name = ent and ent:isValid() and ent:getName() or ("player " .. t.idx) }
             if t.inVeh then
                 -- an immovable box for contacts: the vehicle's size, physics frame, facing its velocity
@@ -676,20 +717,21 @@ local function updateSuspects(dt) for _ in next, NOJIT do end
 end
 
 -- the AI's world (nfsc_police_ai.lua env)
+local FLOOR_Z = 0.7                                        -- a surface this level is ground (a hill), not a wall
 local function ray(a, b) for _ in next, NOJIT do end                                   -- clear way between two W points (walls, props)
     local tr = trace.line(worldOf(a), worldOf(b), traceFilter, MASK.SOLID)
-    return not (tr and tr.Hit)
+    return not (tr and tr.Hit and (tr.StartSolid or tr.HitNormal[3] < FLOOR_Z))
 end
 -- a car-wide way between two W points (a box 2.2 m wide, 1 m tall, from the points up): route shortcuts
 local HULL_MIN, HULL_MAX = Vector(-1.1 * UNITS, -1.1 * UNITS, 0), Vector(1.1 * UNITS, 1.1 * UNITS, 1.0 * UNITS)
 local function rayWide(a, b) for _ in next, NOJIT do end
     local tr = trace.hull(worldOf(a), worldOf(b), HULL_MIN, HULL_MAX, traceFilter, MASK.SOLID)
-    return not (tr and (tr.Hit or tr.StartSolid))
+    return not (tr and (tr.StartSolid or (tr.Hit and tr.HitNormal[3] < FLOOR_Z)))
 end
 local env = {
     los = los, ground = groundZ, say = say, ray = ray, rayWide = rayWide,
     spawn = function(pW, yaw, name, rhino) for _ in next, NOJIT do end return spawnCop(pW, yaw, name, rhino) end,
-    ready = ready,
+    ready = ready, launch = launch,
     despawn = function(cop) for _ in next, NOJIT do end despawnCop(cop) end,
     eye = function() for _ in next, NOJIT do end return wOf(eyePos()) end,
     home = function() for _ in next, NOJIT do end return { 0, 0, 0 } end,
@@ -795,13 +837,12 @@ local function ownerFrame(dt) for _ in next, NOJIT do end
     dir:update(dt, timer.curtime(), state.cops, state.suspects, env)
     local fdt = state.timer:tick(dt)
     state.simT = state.simT + fdt
-    local steps0, held, eye, s = nil, false, wOf(eyePos()), dir.suspect
+    local steps0, held, eye = nil, false, wOf(eyePos())
     for _, cop in pairs(state.cops) do for _ in next, NOJIT do end
         local sim = cop.sim
         local hold = false
-        if sim and lv >= 2 and cop.p and not cop.rhino then                     -- under load: stopped cars and far ones hold still
-            local function far(q) for _ in next, NOJIT do end local x, y = cop.p[1] - q[1], cop.p[2] - q[2]; return x * x + y * y > 150 * 150 end
-            hold = (cop.speed < 0.3 and (cop.ai.throttle or 0) == 0) or (far(eye) and (not (s and s.p) or far(s.p)))
+        if sim and lv >= 2 and cop.p and not cop.rhino then   -- under load: stopped cars hold still
+            hold = cop.speed < 0.3 and (cop.ai.throttle or 0) == 0
             held = held or hold
         end
         if sim and not hold then
@@ -831,6 +872,20 @@ local function ownerFrame(dt) for _ in next, NOJIT do end
     end
     for _, cop in pairs(state.cops) do for _ in next, NOJIT do end if cop.gone then despawnCop(cop) end end
     flushBumps()
+    local s = dir.suspect
+    if NFSC_MOCK and dir.mode == 1 and s and s.p then
+        for _, cop in pairs(state.cops) do for _ in next, NOJIT do end
+            if cop.sim and cop.p and not cop.wrecked then
+                local x, y = cop.p[1] - s.p[1], cop.p[2] - s.p[2]
+                local d = sqrt(x * x + y * y)
+                report.nS = (report.nS or 0) + 1
+                report.sumDist = (report.sumDist or 0) + d
+                report.sumSpeed = (report.sumSpeed or 0) + cop.speed
+                if d < 8 then report.nNear = (report.nNear or 0) + 1 end
+                if cop.speed < 3 and s.speed > 10 then report.nStuck = (report.nStuck or 0) + 1 end
+            end
+        end
+    end
     if not steps0 and held then steps0 = floor(fdt * 60 + 0.5) end   -- (all held: the snapshots go on)
     if steps0 then
         local every = SNAP_EVERY * (lv >= 1 and 2 or 1)

@@ -77,7 +77,8 @@ local N = {
     BACKUP_TURN = 0.1667,             -- rad (0x43A360)
     SPAWN_GAP = 40,                   -- m from every other car (0x41DDC0)
     DESPAWN_PURSUIT = 600, DESPAWN_OTHER = 375, DESPAWN_AHEAD = 75,
-    STUCK_TIME = 1.5, REVERSE_TIME = 1.4,
+    STUCK_TIME = 0.9, REVERSE_TIME = 1.1,
+    SPIN_SPEED = 20, TURN_SPEED = 12, -- m/s: target behind: brake above SPIN, handbrake slide above TURN, else full lock
     END_LINGER = 5,
     GRACE = 15,                       -- s after a bust / evade before the same suspect can start a pursuit (CHIP DESIGN)
     MAX_STEER_DEG = 45,               -- x tires STEERING = the car's full lock (nfsc_chassis.lua Car:steering)
@@ -107,14 +108,27 @@ local N = {
     -- CollapseSpeed km/h): in the ramming formations the band's top speed (tm), acceleration (am) and MaxSpeed (cap)
     -- factors, the chance a car rams rather than holds its slot, how far through the PIT pushes (x the slot's side)
     -- and for how long, and from heat 4 the close cars aim at the car itself
+    -- attack = the share of the cars (the nearest) that go for the car itself instead of a formation slot; close =
+    -- how much faster than it they come in (m/s); back = s off after a hit before the next; turn = the least speed
+    -- (m/s) the turn limit leaves them; search = m/s while it is out of sight; ahead = every how many backups come
+    -- from in front; shove = how hard a hit pushes it
     AGGR = {
-        { tm = 1.0, am = 1.0, cap = 1.0, ram = 0.5, collapse = 58, push = 2.5, pit = 1.5 },
-        { tm = 1.1, am = 1.25, cap = 1.05, ram = 0.6, collapse = 68, push = 2.7, pit = 1.7 },
-        { tm = 1.2, am = 1.5, cap = 1.1, ram = 0.8, collapse = 78, push = 2.9, pit = 1.9 },
-        { tm = 1.25, am = 1.65, cap = 1.2, ram = 0.9, collapse = 88, push = 3.2, pit = 2.0, body = true },
-        { tm = 1.3, am = 1.8, cap = 1.3, ram = 1.0, collapse = 96, push = 3.5, pit = 2.2, body = true },
+        { tm = 1.0, am = 1.0, cap = 1.0, ram = 0.5, collapse = 58, push = 2.5, pit = 1.5,
+          attack = 0, close = 6, back = 1.5, turn = 11, search = 22, ahead = 0, shove = 0.8 },
+        { tm = 1.1, am = 1.25, cap = 1.05, ram = 0.6, collapse = 68, push = 2.7, pit = 1.7,
+          attack = 0.34, close = 9, back = 1.2, turn = 13, search = 26, ahead = 0, shove = 0.9 },
+        { tm = 1.2, am = 1.5, cap = 1.1, ram = 0.8, collapse = 78, push = 2.9, pit = 1.9,
+          attack = 0.67, close = 13, back = 0.9, turn = 16, search = 32, ahead = 3, shove = 1.1 },
+        { tm = 1.25, am = 1.65, cap = 1.2, ram = 0.9, collapse = 88, push = 3.2, pit = 2.0,
+          attack = 1, close = 17, back = 0.6, turn = 19, search = 40, ahead = 2, shove = 1.3 },
+        { tm = 1.3, am = 1.8, cap = 1.3, ram = 1.0, collapse = 96, push = 3.5, pit = 2.2,
+          attack = 1, close = 22, back = 0.45, turn = 22, search = 48, ahead = 2, shove = 1.6 },
     },
-    BODY_AIM = 25,                    -- m
+    TOP = 110,                        -- m/s: no police car is asked to go faster
+    AHEAD_DIST = { 150, 110, 80 },    -- m: a backup from in front, the first with ground
+    LAG_FAR = 130, LAG_TIME = 3,      -- a car this far (m) for this long, unseen, is taken out for a fresh one
+    LAG_GONE = 230,                   -- (this far: seen or not)
+    STUCK_UNSEEN = 3, STUCK_GONE = 6, -- s without getting anywhere in a pursuit: goes (unseen / seen or not)
     -- the Rhino: the heat's HeavySupport record of type 3 (support03..05) {chance %, seconds between tries}
     HEAVY = { [3] = { 20, 20 }, [4] = { 35, 30 }, [5] = { 35, 30 } },
     RHINO_CAR = "copsuv",
@@ -153,7 +167,10 @@ local function drive(cop, aim, vd, dt, maxSteer) for _ in next, NOJIT do end
         local cr = (fx * dy - fy * dx) / dist               -- + = the target is to the left
         local dt_ = (fx * dx + fy * dy) / dist
         s = asin(clamp(cr, -1, 1)) / (a.maxSteer or maxSteer)
-        if dt_ < -0.2 then s = cr >= 0 and 1 or -1; behind = true end
+        if dt_ < -0.2 then                                  -- (one side until it is round: no dithering dead astern)
+            if not a.side or abs(cr) > 0.3 then a.side = cr >= 0 and 1 or -1 end
+            s, behind = a.side, true
+        else a.side = nil end
     end
     if cop.gear == 0 then s = -s end
     a.steer = clamp(-s, -1, 1)                              -- (+ steer = right)
@@ -161,18 +178,22 @@ local function drive(cop, aim, vd, dt, maxSteer) for _ in next, NOJIT do end
     local sp = cop.speed
     if sp > 1 and dist > 1 then
         local c = (cop.v[1] * dx + cop.v[2] * dy) / (sp * dist)
-        vd = min(vd, max(11.11, 125 - 263.9 * (1 - c) * sp / dist))
+        vd = min(vd, max(a.turnMin or 11.11, 125 - 263.9 * (1 - c) * sp / dist))
     end
     -- 0x409B10: the pedals. The chassis' automatic gearbox reverses on the brake at a standstill and brakes on the
     -- throttle while rolling back (InputPlayer), so a stop holds the handbrake once slow and rolling back takes throttle.
-    if behind then a.throttle, a.handbrake = 1, 1
+    -- CHIP DESIGN for a target behind: the chassis barely moves with throttle + handbrake from rest, so a slow car
+    -- drives round on full lock; the handbrake slide only at speed
+    if behind then
+        if vf > N.SPIN_SPEED then a.brake = 1
+        elseif vf > N.TURN_SPEED then a.throttle, a.handbrake = 1, 1
+        else a.throttle = 1 end
     elseif vf < -1 then a.throttle = 1
     elseif vd < 0.5 then if vf > 1 then a.brake = 1 else a.handbrake = 1 end
     elseif vf <= vd then a.throttle = 1
     elseif vf - vd > 2.5 or vd < 5 then if vf > 1 then a.brake = 1 else a.handbrake = 1 end end
-    if behind and sp > 20 then a.throttle = 0 end           -- (no U-turn at speed: CHIP DESIGN, the handbrake slide does it)
-    -- stuck: throttle on and slow, or crawling with no way forward (a wall)
-    if a.throttle > 0.5 and (abs(vf) < 2 or (abs(vf) < 4 and a.blocked)) then a.stuck = a.stuck + dt else a.stuck = 0 end
+    -- stuck: wanting to go and slow, or crawling with no way forward (a wall)
+    if (a.throttle > 0.5 or vd > 3) and (abs(vf) < 2 or (abs(vf) < 4 and a.blocked)) then a.stuck = a.stuck + dt else a.stuck = 0 end
     if a.stuck > N.STUCK_TIME then a.stuck = 0; a.reverse = N.REVERSE_TIME end
     return dist
 end
@@ -584,7 +605,7 @@ function Dir:pursue(dt, cops, s, env) for _ in next, NOJIT do end
     local count = 0
     for _, cop in pairs(cops) do for _ in next, NOJIT do end if cop.p and not cop.wrecked and not cop.rhino then count = count + 1 end end
     local want = min(N.PATROL_CARS[self.heat], self.C.MAX_COPS or 4)
-    if self.mode == 1 and count < want and self.t >= self.spawnAt and (env.level or 0) < 3 then   -- (no backups under load)
+    if (self.mode == 1 or self.mode == 2) and count < want and self.t >= self.spawnAt and (env.level or 0) < 4 then   -- (no backups under heavy load)
         self.nextCar = self.nextCar or self:pickCar(cops)
         local name = env.ready(self.nextCar) and self.nextCar
         local sp = sqrt(s.v[1] * s.v[1] + s.v[2] * s.v[2])
@@ -593,7 +614,19 @@ function Dir:pursue(dt, cops, s, env) for _ in next, NOJIT do end
         local sp_ = s.speed
         if name then                                        -- (else: its model is loading, this car next frame)
             self.spawnAt, self.nextCar = self.t + N.SPAWN_EVERY[self.heat], nil
-            self:spawnCar(env, s.p, bx, by, N.BACKUP_DIST, function(cop) for _ in next, NOJIT do end cop.ai.band = sp_ end, name)
+            local ag, d = N.AGGR[self.heat], N.BACKUP_DIST
+            self.backups = (self.backups or 0) + 1
+            local front = false
+            if ag.ahead > 0 and sp > 10 and self.backups % ag.ahead == 0 then
+                for _, far in ipairs(N.AHEAD_DIST) do for _ in next, NOJIT do end         -- (from in front, facing it)
+                    if self:spawnPoint(env, s.p, -bx, -by, far) then bx, by, d, front = -bx, -by, far, true; break end
+                end
+            end
+            local roll = front and 10 or sp_ + ag.close      -- (a car from behind arrives at speed)
+            self:spawnCar(env, s.p, bx, by, d, function(cop) for _ in next, NOJIT do end
+                cop.ai.band = sp_
+                if env.launch then env.launch(cop, min(N.TOP, roll)) end
+            end, name)
         end
     end
     self:heavy(cops, s, env)
@@ -616,12 +649,17 @@ function Dir:formation(dt, cops, s, env) for _ in next, NOJIT do end
         end
     end
     table.sort(list, function(x, y) for _ in next, NOJIT do end return x.dS < y.dS end)
+    for i = #list, 1, -1 do for _ in next, NOJIT do end
+        if self:hopeless(dt, list[i], s, env) then table.remove(list, i) end
+    end
+    local attackers = math.ceil(N.AGGR[self.heat].attack * #list - 0.01)
     local slots, taken = N.SLOTS[self.form] or N.SLOTS[7], {}
     local ag = N.AGGR[self.heat]
     local ms = self.maxSteer
-    for _, cop in ipairs(list) do for _ in next, NOJIT do end
+    for rank, cop in ipairs(list) do for _ in next, NOJIT do end
         local a = cop.ai
         a.siren = true
+        a.turnMin = ag.turn
         if cool then
             -- search: where it was last seen, then round it
             a.mode = "search"
@@ -633,7 +671,9 @@ function Dir:formation(dt, cops, s, env) for _ in next, NOJIT do end
             local aim, vcap = nil, 99
             if env.nav and d2(cop.p, g) > 400 then aim, vcap = routeAim(cop, g, env, self.t, 15) end
             if aim then a.mode = "search*" end
-            drive(cop, avoid(cop, aim or g, env, self.t), min(22, vcap or 99), dt, ms)
+            drive(cop, avoid(cop, aim or g, env, self.t), min(ag.search, vcap or 999), dt, ms)
+        elseif rank <= attackers then
+            self:attack(dt, cop, s, env, hx, hy, rx, ry)
         else
             -- the nearest free slot
             local best, bi = math.huge, nil
@@ -684,6 +724,63 @@ function Dir:formation(dt, cops, s, env) for _ in next, NOJIT do end
             drive(cop, aim, min(dAim, v), dt, ms)
         end
     end
+end
+
+-- ------------------------------------------------------------------ attack (CHIP DESIGN): go for the car itself
+local ATTACK_SIDE = { 0, 2.2, -2.2, 0 }               -- m: the cars come in from different sides, meeting at the car
+function Dir:attack(dt, cop, s, env, hx, hy, rx, ry) for _ in next, NOJIT do end
+    local a, ag = cop.ai, N.AGGR[self.heat]
+    local ms = self.maxSteer
+    local dx, dy = s.p[1] - cop.p[1], s.p[2] - cop.p[2]
+    local d = sqrt(dx * dx + dy * dy)
+    local sp = sqrt(s.v[1] * s.v[1] + s.v[2] * s.v[2])
+    a.mode = "attack"
+    -- after a hit: off for a moment, then in again (each run is another hit)
+    if a.contactKey == s.key and self.t - (a.contactAt or -9) < 0.15 and self.t > (a.backAt or -9) + ag.back + 0.6 then
+        a.backAt = self.t
+        if sp < 5 then a.reverse = ag.back + 0.4 end
+    end
+    if sp >= 5 and a.backAt and self.t - a.backAt < ag.back then
+        a.mode = "attack-off"
+        drive(cop, { cop.p[1] + hx * 30, cop.p[2] + hy * 30, cop.p[3] }, max(0, sp - 5), dt, ms)
+        return
+    end
+    -- in front of it and going its way: slow down into its path
+    local along = -(dx * hx + dy * hy)                      -- m ahead of the suspect
+    if sp > 8 and along > 5 and cop.f[1] * hx + cop.f[2] * hy > 0.5 then
+        a.mode = "attack-check"
+        local side = -(dx * rx + dy * ry)                   -- m to the suspect's right
+        local aim = { cop.p[1] + hx * 20 - rx * side, cop.p[2] + hy * 20 - ry * side, cop.p[3] }
+        drive(cop, aim, max(0, sp - ag.close * 0.6), dt, ms)
+        return
+    end
+    local t = clamp(d / (ag.close + max(0, cop.speed - sp) + 1), 0, 2.5)   -- where they will meet
+    local off = ATTACK_SIDE[(cop.slot - 1) % 4 + 1] * clamp((d - 8) / 30, 0, 1)
+    local aim = { s.p[1] + s.v[1] * t + rx * off, s.p[2] + s.v[2] * t + ry * off, s.p[3] }
+    local v = min(N.TOP, sp + ag.close + max(0, d - 20) * 0.6)
+    if d > 25 then
+        if env.nav and cop.dS > N.NAV_FAR and a.blocked then
+            local ra, vcap = routeAim(cop, s.p, env, self.t, N.NAV_REGOAL)
+            if ra then aim, v, a.mode = ra, min(v, vcap), "route" end
+        end
+        aim = avoid(cop, aim, env, self.t)
+    else a.blocked = false end
+    drive(cop, aim, v, dt, ms)
+end
+
+-- a car that gets nowhere or has been left far behind goes (a backup takes its place at once). True: gone
+function Dir:hopeless(dt, cop, s, env) for _ in next, NOJIT do end
+    local a = cop.ai
+    if cop.dS > 12 and cop.speed < 3 and s.speed + cop.dS > 20 then a.slowT = (a.slowT or 0) + dt else a.slowT = 0 end
+    if cop.dS > N.LAG_FAR then a.lagT = (a.lagT or 0) + dt else a.lagT = 0 end
+    local why = a.slowT > N.STUCK_UNSEEN or a.lagT > N.LAG_TIME
+    if not why then return false end
+    local e = env.eye()
+    local seen = d2(cop.p, e) < 200 * 200 and env.los(e, eye(cop.p))
+    if seen and not (a.slowT > N.STUCK_GONE or cop.dS > N.LAG_GONE) then return false end
+    env.despawn(cop)
+    self.spawnAt = min(self.spawnAt, self.t + 0.5)
+    return true
 end
 
 -- ------------------------------------------------------------------ the Rhino (HeavySupport type 3: the head-on SUV)

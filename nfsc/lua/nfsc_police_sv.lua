@@ -139,6 +139,23 @@ hook.add("remote", "nfsc_bump", function(sender, _, tag, f) for _ in next, NOJIT
     for i = 1, 10 do for _ in next, NOJIT do end net.writeFloat(f[i]) end
     net.send(own)
 end)
+-- a police car's hit on a plain vehicle: its velocity changed here (the owner needs the right to push it: their own, or
+-- prop protection's leave)
+local shoveSaid = false
+net.receive("npol_shove", function(_, from) for _ in next, NOJIT do end
+    if from ~= owner() then return end
+    local ent = entity(net.readUInt(16))
+    local x, y = net.readFloat(), net.readFloat()
+    if not ent or not ent:isValid() or not ent:isVehicle() or x ~= x or y ~= y or x * x + y * y > 1500 * 1500 then return end
+    local ok, err = pcall(function() for _ in next, NOJIT do end
+        local ph = ent:getPhysicsObject()
+        ph:applyForceCenter(Vector(x, y, 0) * ph:getMass())
+    end)
+    if not ok and not shoveSaid then
+        shoveSaid = true
+        print("NFSC police: can't push that vehicle (" .. tostring(type(err) == "table" and err.message or err) .. ")")
+    end
+end)
 -- impacts heard by everyone (the owner's crashes)
 net.receive("npol_hit", function(_, from) for _ in next, NOJIT do end
     if from ~= owner() then return end
