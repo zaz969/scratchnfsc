@@ -57,7 +57,7 @@ local failedSaid = {}
 local function failed(what, e) for _ in next, NOJIT do end
     local m = errText(e)
     if string.find(m, "material", 1, true) and string.find(m, "limit", 1, true) or string.find(m, "maximum user materials", 1, true) then
-        what, m = "materials", "material limit: your other chips use the rest (the police body needs about 6)"
+        what, m = "materials", "material limit: your other chips use the rest (the police body needs about 6); raise it in your console: sf_render_usermaterials_max_cl 128"
     end
     if not failedSaid[what] then failedSaid[what] = true; say(what .. ": " .. m) end
 end

@@ -49,6 +49,8 @@
 -- Need for Speed: Carbon's car on a Starfall chip: the chip file. It holds only the chip's choices; the code and
 -- every default live in nfsc_main.lua and the files it includes. tools/sf_build.py --remote turns this file into
 -- nfsc_chip.lua, the one file to share: its includes download the code from the scratchnfsc repo when it's uploaded.
+-- "The user materials limit has been reached"? Each viewer can raise their own in their console (saved; default
+-- 40, -1 = no limit), then restart the chip: sf_render_usermaterials_max_cl 128
 
 local CONFIG = {                                           -- any key of nfsc_main.lua's DEFAULTS can be set here
     CAR = "240sx",                                         -- the car type's export name (web/data/cars.json)

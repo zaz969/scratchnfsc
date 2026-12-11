@@ -19,6 +19,8 @@
 -- chase drivers (any vehicle, NFSC car chips included) as Carbon's cops do. Only the chip owner's client runs their AI
 -- and physics; everyone else just draws them. tools/sf_build.py --remote turns this file into nfsc_police_chip.lua.
 -- Owner chat: !cops (help), !cops chase <name>, !cops heat <1-5>, !cops spawn, !cops clear, !cops stop.
+-- "The user materials limit has been reached"? Each viewer can raise their own in their console (saved; default
+-- 40, -1 = no limit), then restart the chip: sf_render_usermaterials_max_cl 128
 
 local CONFIG = {                                           -- any key of nfsc_police_main.lua's DEFAULTS can be set here
     CAR = "copmidsize",                                    -- the police car model (copmidsize, copsporthench, copsuv, copghost, copgto, ...)

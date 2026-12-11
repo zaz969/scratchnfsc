@@ -48,6 +48,20 @@ local state = {
 }
 
 local function say(msg) for _ in next, NOJIT do end print("NFSC: " .. msg) end
+-- Starfall's material limit is the viewer's own console variable: its error says so, wherever a material is made
+local MAT_HINT = "to raise it, type in your console: sf_render_usermaterials_max_cl 128 (-1 = no limit), then restart the chip"
+local matHintSaid = false
+for _, fn in ipairs({ "create", "createFromImage" }) do for _ in next, NOJIT do end
+    local make = material[fn]
+    material[fn] = function(...) for _ in next, NOJIT do end
+        local ok, m = pcall(make, ...)
+        if ok then return m end
+        local text = tostring(type(m) == "table" and (m.message or m[1]) or m)
+        if not string.find(text, "user materials limit", 1, true) then error(m, 0) end
+        if not matHintSaid then matHintSaid = true; say(text .. " - " .. MAT_HINT) end
+        error(text .. " - " .. MAT_HINT, 0)
+    end
+end
 if NFSC_MOCK then NFSC_MOCK.state = state end               -- the offline mock's scenarios (tools/sf_mock.py) only
 
 -- ------------------------------------------------------------------ frames
