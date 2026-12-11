@@ -30,11 +30,13 @@ function Inst.new(body, pivot) for _ in next, NOJIT do end
 end
 
 -- holograms of this car (count: what a car costs against the 200 per owner)
-function Inst:count() for _ in next, NOJIT do end return self.n end
+function Inst:count() for _ in next, NOJIT do end return self.n + (self.lamp and #self.lamp or 0) end
 
 function Inst:drop() for _ in next, NOJIT do end
     for _, g in ipairs(self.groups) do for _ in next, NOJIT do end for _, h in ipairs(g.h) do for _ in next, NOJIT do end if h:isValid() then h:remove() end end end
     self.groups, self.moving, self.set, self.n, self.shown, self.job = {}, {}, nil, 0, false, nil
+    for _, l in ipairs(self.lamp or {}) do for _ in next, NOJIT do end if l.h:isValid() then l.h:remove() end end
+    self.lamp = nil
 end
 
 -- holograms made per frame by all cars together (a car appearing at once cost a frame spike beside the player's car)
@@ -127,6 +129,74 @@ function Inst:think(list, Md, lights) for _ in next, NOJIT do end
     end
     self.hidden = false
     return true
+end
+
+-- ------------------------------------------------------------------ the lightbar
+-- The lightbar flashes as small unlit coloured boxes at the car's flash markers (a stock material: no user material).
+-- spots: D.lampSpots; colours as the game's flare records (blue on the left, white on the right).
+local LEFT = { ["41489594"] = true, ["1e4150b4"] = true }
+local RIGHT = { ["6a52a241"] = true, ["e662c161"] = true }
+local LAMP_COL = { Color(30, 60, 255), Color(255, 255, 255) }
+local LAMP_SIZE = Vector(0.42, 0.57, 0.32)                 -- x the 11.86 unit cube: 12 x 16 x 9 cm
+local P1, P2 = 0.2618, 0.7854                              -- s: the flicker and the side's turn (0x7CBC40)
+local sin, pi = math.sin, math.pi
+
+-- up to two roof lamps a side from a car's draw info: { side, pos (units, the car's frame) }
+function D.lampSpots(info, units) for _ in next, NOJIT do end
+    local sides = { {}, {} }
+    for slot = 0x59, 0, -1 do for _ in next, NOJIT do end
+        local row = info.model[slot]
+        local mo = row and row[info.lodMin]
+        local m = mo and info.body.models[mo.hash]
+        for _, mk in ipairs(m and m.markers or {}) do for _ in next, NOJIT do end
+            local side = LEFT[mk.hash] and 1 or RIGHT[mk.hash] and 2
+            if side then sides[side][#sides[side] + 1] = mk.matrix end
+        end
+    end
+    local out = {}
+    for side = 1, 2 do for _ in next, NOJIT do end
+        table.sort(sides[side], function(a, b) for _ in next, NOJIT do end return a[15] > b[15] end)
+        for i = 1, math.min(2, #sides[side]) do for _ in next, NOJIT do end
+            local M = sides[side][i]
+            out[#out + 1] = { side = side, pos = Vector(M[13] * units, M[14] * units, (M[15] + 0.02) * units) }
+        end
+    end
+    return out
+end
+
+-- which sides are lit at time t
+function D.flash(t) for _ in next, NOJIT do end
+    local a = sin(2 * pi / P1 * t + pi / 2)
+    if a * a < 0.25 then return false, false end
+    local w = 2 * pi / P2 * t + pi / 2
+    return sin(w) > 0.2, sin(w + pi) > 0.2
+end
+
+function Inst:flash(spots, left, right) for _ in next, NOJIT do end
+    if not self.shown then return end
+    local p = self.pivot
+    if not self.lamp then
+        if not (left or right) then return end
+        local L = {}
+        for _, s in ipairs(spots) do for _ in next, NOJIT do end
+            if not holograms.canSpawn() then break end
+            local pos = localToWorld(s.pos, Angle(), p:getPos(), p:getAngles())
+            local h = holograms.create(pos, p:getAngles(), HOLO_MODEL)
+            h:setScale(LAMP_SIZE)
+            pcall(h.setMaterial, h, "models/debug/debugwhite")
+            pcall(h.suppressEngineLighting, h, true)
+            h:setColor(LAMP_COL[s.side])
+            h:setNoDraw(true)
+            h:setParent(p)
+            L[#L + 1] = { h = h, side = s.side, on = false }
+        end
+        self.lamp = L
+    end
+    for _, l in ipairs(self.lamp) do for _ in next, NOJIT do end
+        local on = false
+        if l.side == 1 then on = left else on = right end
+        if on ~= l.on and l.h:isValid() then l.on = on; l.h:setNoDraw(not on) end
+    end
 end
 
 -- ------------------------------------------------------------------ sirens

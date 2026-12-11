@@ -34,6 +34,7 @@ local SNAP_EVERY = 6            -- sim steps per snapshot: 10 a second (half tha
 local COP_BYTES = 40            -- a car's record in a snapshot
 local WATCH_TICK = 1 / 30       -- a car's render tick near the eye (place and wheels); slower farther away
 local BUILD_FAR = 350           -- m: a car farther than this from the eye is not drawn (its holograms go)
+local BUILD_NEAR = 320          -- m: and comes back nearer than this (no flicker on the line)
 -- load levels (share of the CPU quota used by all of the player's chips): 1 fewer rays and snapshots, 2 stopped and
 -- far cars hold, 3 no backup cars; above LOAD_STOP the owner's police freeze. The car chip's are 0.6 .. 0.9.
 local LOAD_STOP, LEVELS = 0.8, { 0.45, 0.55, 0.65, 0.75 }
@@ -865,7 +866,7 @@ local function drawCops(dt, frameDt) for _ in next, NOJIT do end
     table.sort(order, function(x, y) for _ in next, NOJIT do end return x.dist < y.dist end)
     local lv = state.level
     for _, cop in ipairs(order) do for _ in next, NOJIT do end
-        if cop.dist > BUILD_FAR or lv >= 4 then
+        if cop.dist > (cop.far and BUILD_NEAR or BUILD_FAR) then
             cop.far = true
             cop.inst:drop(); cop.poseCur = nil
         else
@@ -927,6 +928,15 @@ local function sirenFrame() for _ in next, NOJIT do end
     end
 end
 
+-- the lightbars of the cars with their siren on (apart from the drawing, as the sirens)
+local function lampFrame() for _ in next, NOJIT do end
+    local left, right = PD.flash(timer.curtime())
+    for _, cop in pairs(state.cops) do for _ in next, NOJIT do end
+        local on = cop.active and bit.band(cop.flags, 1) ~= 0
+        cop.inst:flash(model.lamps, on and left, on and right)
+    end
+end
+
 -- ------------------------------------------------------------------ the pursuit display (HUD connected: the owner)
 hook.add("drawhud", "npol_hud", function() for _ in next, NOJIT do end
     local st = state.pstate
@@ -981,6 +991,8 @@ local function loadModel() for _ in next, NOJIT do end
     car.body.pos = { 0, car:spawnHeight(0), 0 }
     model.restRend = R.CarRender.new(phys, car); model.restRend.lite = true
     model.restInfo = DR.CarDrawInfo.new(body.body, phys, { game = 6, allZones = true, fixedLod = true, ec = DR.ecRender(body.body, body.head.ec) })
+    model.lamps = PD.lampSpots(model.restInfo, UNITS)
+    report.lampSpots = #model.lamps
     say(c .. " loaded")
     return true
 end
@@ -1040,6 +1052,8 @@ hook.add("think", "npol_cl", function() for _ in next, NOJIT do end
         end
     else watcherFrame(dt) end
     pcall(sirenFrame)
+    local lampOk, lampErr = pcall(lampFrame)
+    if not lampOk then failed("lightbar", lampErr) end
     if cpuLoad() < 0.9 then
         local ok, err = pcall(drawCops, dt, dt)
         if not ok and not state.drawSaid then state.drawSaid = true; say("drawing: " .. errText(err)) end
